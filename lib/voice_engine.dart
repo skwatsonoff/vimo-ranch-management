@@ -1,10 +1,8 @@
 /// The ear of VIMO: something that turns speech into text.
 ///
-/// [SystemSpeechEngine] uses the phone's (or browser's) own speech service;
-/// it is today's behaviour and always the fallback. [OfflineSpeechEngine]
-/// will use a downloaded VIMO model on the phone; until its native runtime
-/// is built in, starting it throws [UnsupportedError] and
-/// [createVoiceEngine] falls back to the system engine.
+/// [SystemSpeechEngine] uses the phone's (or browser's) own speech service.
+/// On iPhone web, VIMO's own capture path (voice_capture_engine.dart) is
+/// used instead. No speech model is ever downloaded to the phone.
 library;
 
 import 'dart:async';
@@ -227,97 +225,12 @@ class SystemSpeechEngine implements VoiceEngine {
   }
 }
 
-/// VIMO's own model, downloaded as an `asr` language pack.
-///
-/// TODO(offline-asr): the `asr-ta` pack built by tools/voice_training is a
-/// tar.bz2 of a fine-tuned Whisper tiny exported to ONNX with int8 weights
-/// (encoder, decoder and tokenizer files). Load it with an on-device ONNX
-/// runtime (the `onnxruntime` Flutter package, or sherpa-onnx after
-/// converting the model to its Whisper layout), feed it 16 kHz mono PCM
-/// from the `record` package, and emit [VoiceHeard] results. That needs
-/// native libraries in the Android/iOS builds and a real trained model,
-/// neither of which can be built and tested in this repository's CI yet.
-/// Until then [initialize] throws [UnsupportedError] and
-/// [createVoiceEngine] keeps the system engine.
-class OfflineSpeechEngine implements VoiceEngine {
-  OfflineSpeechEngine(this.modelPath);
-
-  /// The installed pack file (`language_packs/asr-ta/pack.bin`).
-  final String modelPath;
-  @override
-  final Map<String, Object?> facts = {};
-
-  @override
-  String get name => 'offline';
-  @override
-  bool get isOffline => true;
-  @override
-  bool get isListening => false;
-
-  @override
-  Future<bool> initialize() => throw UnsupportedError(
-    'VIMO offline voice is not built into this app yet',
-  );
-  @override
-  Future<List<String>> supportedLocales() async => const [];
-  @override
-  Future<void> start({
-    required String locale,
-    List<String> hotwords = const [],
-    Duration pauseFor = const Duration(seconds: 12),
-    Duration listenFor = const Duration(seconds: 55),
-  }) => throw UnsupportedError(
-    'VIMO offline voice is not built into this app yet',
-  );
-  @override
-  void changePauseFor(Duration pause) {}
-  @override
-  Future<void> stop() async {}
-  @override
-  Future<void> cancel() async {}
-  @override
-  Stream<VoiceHeard> get results => const Stream.empty();
-  @override
-  Stream<double> get soundLevels => const Stream.empty();
-  @override
-  Stream<VoiceEngineError> get errors => const Stream.empty();
-  @override
-  Stream<String> get statuses => const Stream.empty();
-  @override
-  Future<void> dispose() async {}
-}
-
-/// Picks the engine and starts it: VIMO's offline model only when the
-/// owner turned on "Use VIMO offline voice (beta)" and its pack is
-/// installed; otherwise, or when the offline engine cannot start, the
-/// system engine. [log] receives the choice and the reason.
+/// Starts the system engine. [log] receives the choice.
 Future<(VoiceEngine, bool)> createVoiceEngine({
-  required bool offlineEnabled,
-  String? offlineModelPath,
   VoiceEngine Function()? system,
-  VoiceEngine Function(String path)? offline,
   void Function(String type, Map<String, Object?> details)? log,
 }) async {
-  final makeSystem = system ?? SystemSpeechEngine.new;
-  if (offlineEnabled && offlineModelPath != null) {
-    final engine = (offline ?? OfflineSpeechEngine.new)(offlineModelPath);
-    try {
-      final ok = await engine.initialize();
-      if (ok) {
-        log?.call('engine', {'engine': engine.name, 'offline': true});
-        return (engine, true);
-      }
-      log?.call('engine_fallback', {'reason': 'offline engine did not start'});
-    } on UnsupportedError catch (e) {
-      log?.call('engine_fallback', {'reason': '${e.message}'});
-    } catch (e) {
-      log?.call('engine_fallback', {'reason': '$e'});
-    }
-    await engine.dispose();
-  } else if (offlineEnabled) {
-    log?.call('engine_fallback', {'reason': 'offline pack not installed'});
-  }
-  final engine = makeSystem();
+  final engine = (system ?? SystemSpeechEngine.new)();
   final ok = await engine.initialize();
   log?.call('engine', {'engine': engine.name, 'offline': false, 'ok': ok});
   return (engine, ok);

@@ -21,15 +21,12 @@ jobs:
         run: |
           pip install --quiet pytest
           python -m pytest -q tools/voice_training/tests
-      - name: Voice bridge, ASR runner and browser capture checks
+      - name: Voice bridge and browser capture checks
         id: voice
         continue-on-error: true
         run: |
           set -e
           node tools/voice_bridge/bridge_test.cjs
-          node services/vimo-asr-worker/test/worker_test.mjs
-          pip install --quiet -r services/vimo-asr/requirements.txt
-          (cd services/vimo-asr && python -m pytest -q tests)
           npm install --prefix "$RUNNER_TEMP/pw" --no-save playwright@1.49.1
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
           NODE_PATH="$RUNNER_TEMP/pw/node_modules" node test/js/vimo_mic_test.cjs

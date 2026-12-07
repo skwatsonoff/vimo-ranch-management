@@ -1,19 +1,17 @@
-# VIMO voice training (cloud)
+# VIMO AI training toolkit (future)
 
-Plain words first. Training a speech model needs a strong computer. The
-phone therefore only **collects recordings and asks** for a training run;
-the training itself runs on free cloud machines:
+Today Gemini (Free Tier) writes down what is said, and every confirmed milk
+entry is saved automatically to the owner's private Drive as a training
+example (text, and short audio for people who chose VIMO AI). These scripts
+are the toolkit for the next step: fine-tuning VIMO's own speech model on
+that data (Whisper, on a free Colab GPU via `finetune_asr_colab.ipynb`) and
+measuring it (`evaluate_wer.py`). The model will replace Gemini only when it
+gets fewer words wrong on the owner's own held-out sentences.
 
-- **GitHub Actions** (`.github/workflows/voice-training.yml`): automatic,
-  CPU only, up to about 5 hours per run, continues from a saved checkpoint
-  next time.
-- **Google Colab** (`finetune_asr_colab.ipynb`): the same steps on a free
-  GPU, much faster. Open it from the GitHub app or colab.research.google.com.
-
-When a run finishes, the new model is published as a language pack and the
-phone offers **Install new model**, but only if it gets fewer words wrong
-than the model before. In the meantime "Improve VIMO" on the phone gives an
-instant improvement without any training.
+Not used any more (removed): the automatic GitHub Actions training run, the
+in-browser model build and the language packs downloaded to the phone.
+The tables below describe the older Firestore-based run, kept for the
+recordings export (`voice-recordings-export.yml`).
 
 ## The steps of one run
 

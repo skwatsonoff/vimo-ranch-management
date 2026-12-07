@@ -3,9 +3,6 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
-import 'package:ranch_management/voice_asr_remote.dart';
 import 'package:ranch_management/voice_capture.dart';
 
 class FakeAsr implements SpeechToTextService {
@@ -234,101 +231,5 @@ void main() {
     expect(v.phase, CapturePhase.error);
     expect(v.error, CaptureError.timeout);
     await v.dispose();
-  });
-
-  group('VIMO runner client', () {
-    Uint8List wav() => Uint8List(44 + 3200);
-
-    test('only https endpoints without query or credentials', () {
-      expect(vimoAsrEndpoint(''), isNull);
-      expect(vimoAsrEndpoint('http://x.example'), isNull);
-      expect(vimoAsrEndpoint('https://u:p@x.example'), isNull);
-      expect(vimoAsrEndpoint('https://x.example/?k=1'), isNull);
-      expect(
-        vimoAsrEndpoint('https://x.example/asr').toString(),
-        'https://x.example/asr/v1/transcribe',
-      );
-    });
-
-    test(
-      'sends the ID token and audio, no-store, and reads the schema',
-      () async {
-        late http.Request seen;
-        final client = MockClient((r) async {
-          seen = r;
-          return http.Response(
-            jsonEncode({'schema': 'vimo.asr.v1', 'text': ' கண்மணி அஞ்சு '}),
-            200,
-            headers: {'content-type': 'application/json; charset=utf-8'},
-          );
-        });
-        final asr = RemoteSpeechToText(
-          endpoint: vimoAsrEndpoint('https://asr.example'),
-          idToken: () async => 'tok',
-          ranchId: () => 'ranch1',
-          client: client,
-        );
-        expect(await asr.transcribe(wav(), locale: 'ta-IN'), 'கண்மணி அஞ்சு');
-        expect(seen.headers['Authorization'], 'Bearer tok');
-        expect(seen.headers['Cache-Control'], 'no-store');
-        expect(seen.url.query, isEmpty, reason: 'nothing sensitive in the URL');
-      },
-    );
-
-    test('signed out, 429 and malformed replies fail safe', () async {
-      RemoteSpeechToText make(http.Response r, {String? token = 'tok'}) =>
-          RemoteSpeechToText(
-            endpoint: vimoAsrEndpoint('https://asr.example'),
-            idToken: () async => token,
-            ranchId: () => 'r',
-            client: MockClient((_) async => r),
-          );
-      await expectLater(
-        make(
-          http.Response('', 200),
-          token: null,
-        ).transcribe(wav(), locale: 'ta'),
-        throwsA(isA<SpeechServiceFailure>()),
-      );
-      await expectLater(
-        make(http.Response('', 429)).transcribe(wav(), locale: 'ta'),
-        throwsA(
-          predicate(
-            (e) => e is SpeechServiceFailure && e.error == CaptureError.quota,
-          ),
-        ),
-      );
-      expect(
-        await make(
-          http.Response('{"text":"x"}', 200),
-        ).transcribe(wav(), locale: 'ta'),
-        isNull,
-      );
-      expect(
-        await make(
-          http.Response('not json', 200),
-        ).transcribe(wav(), locale: 'ta'),
-        isNull,
-      );
-    });
-
-    test('not configured: zero network calls', () async {
-      var calls = 0;
-      final asr = RemoteSpeechToText(
-        endpoint: null,
-        idToken: () async => 'tok',
-        ranchId: () => 'r',
-        client: MockClient((_) async {
-          calls++;
-          return http.Response('', 200);
-        }),
-      );
-      expect(asr.configured, isFalse);
-      await expectLater(
-        asr.transcribe(wav(), locale: 'ta'),
-        throwsA(isA<SpeechServiceFailure>()),
-      );
-      expect(calls, 0);
-    });
   });
 }

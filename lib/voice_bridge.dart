@@ -55,9 +55,17 @@ class VoiceDriveState {
   static bool textConsent = false;
   static bool voiceConsent = false;
   static bool geminiOptIn = false;
+
+  /// This person chose "Let Gemini hear my voice" (iPhone voice entry).
+  static bool geminiVoiceOptIn = false;
   static bool geminiSwitch = false;
   static int aliasVersion = 0;
   static int examplesSent = 0;
+  static int samplesSent = 0;
+
+  /// What VIMO AI has collected in Drive for this ranch (all people).
+  static int learnedExamples = 0;
+  static int learnedSamples = 0;
   static int examplesSkipped = 0;
   static DateTime? lastSync;
   static String? lastError;
@@ -70,8 +78,9 @@ class VoiceDriveState {
   static Set<String> conflicts = const {};
 
   static void reset() {
-    connected = textConsent = voiceConsent = geminiOptIn = geminiSwitch = false;
-    aliasVersion = examplesSent = examplesSkipped = 0;
+    connected = textConsent = voiceConsent = geminiOptIn = geminiVoiceOptIn = geminiSwitch = false;
+    aliasVersion = examplesSent = examplesSkipped = samplesSent = 0;
+    learnedExamples = learnedSamples = 0;
     lastSync = null;
     lastError = null;
     aliases = const {};
@@ -135,7 +144,11 @@ class _VoiceBridge {
     VoiceDriveState.textConsent = consent['text'] == true;
     VoiceDriveState.voiceConsent = consent['voice'] == true;
     VoiceDriveState.geminiOptIn = consent['gemini'] == true;
+    VoiceDriveState.geminiVoiceOptIn = consent['geminiVoice'] == true;
     VoiceDriveState.geminiSwitch = status['geminiSwitch'] == true;
+    final learned = asMap(status['learned']);
+    VoiceDriveState.learnedExamples = toInt(learned['examples']);
+    VoiceDriveState.learnedSamples = toInt(learned['samples']);
     final lessons = await call('lessons');
     final byId = {
       for (final animal in animalsBy('cow'))
@@ -181,6 +194,112 @@ Future<void> refreshVoiceLessons() async {
     VoiceDiagnostics.log('drive_sync_unavailable', {'error': VoiceDriveState.lastError});
   } finally {
     _driveSync = null;
+  }
+}
+
+/// Speech-to-text through the owner's bridge and Gemini (Free Tier), for a
+/// person who chose "Let Gemini hear my voice". One sentence of 16 kHz WAV
+/// goes to the bridge, which checks the free project and the quota, asks
+/// Gemini for the words, and returns only text. Nothing is kept anywhere.
+class GeminiSpeechToText implements SpeechToTextService {
+  GeminiSpeechToText({
+    Future<Map<String, dynamic>> Function(String op, Map<String, Object?> fields)? call,
+    bool Function()? ready,
+  }) : _call = call, // ignore: prefer_initializing_formals
+       _ready = ready; // ignore: prefer_initializing_formals
+
+  final Future<Map<String, dynamic>> Function(String op, Map<String, Object?> fields)? _call;
+  final bool Function()? _ready;
+
+  @override
+  String get name => 'gemini-bridge';
+
+  /// The milk reading Gemini gave in the same call, per transcript, so the
+  /// dialogue never asks Gemini twice about one sentence. Memory only.
+  static final _readings = <String, ({Object? reading, List<String> names})>{};
+
+  /// Takes (and forgets) the reading that came with [transcript].
+  static ({Object? reading, List<String> names})? readingFor(String transcript) =>
+      _readings.remove(transcript.replaceAll(RegExp(r'\s+'), ' ').trim());
+
+  /// The audio of each recent sentence (memory only), so a sentence the
+  /// owner then confirms can become a VIMO AI training sample.
+  static final _clips = <String, Uint8List>{};
+
+  /// Takes (and forgets) the audio whose words were [heard], matching the
+  /// words as Gemini wrote them or after VIMO's own corrections.
+  static Uint8List? clipFor(String heard, String Function(String) rewrite) {
+    final want = heard.replaceAll(RegExp(r'\s+'), ' ').trim();
+    for (final key in _clips.keys.toList().reversed) {
+      if (key == want || rewrite(key).replaceAll(RegExp(r'\s+'), ' ').trim() == want) {
+        return _clips.remove(key);
+      }
+    }
+    return null;
+  }
+
+  static void forgetReadings() {
+    _readings.clear();
+    _clips.clear();
+  }
+
+  @override
+  bool get configured =>
+      _ready?.call() ??
+      (_VoiceBridge.current != null &&
+          VoiceDriveState.geminiSwitch &&
+          VoiceDriveState.geminiVoiceOptIn);
+
+  @override
+  Future<String?> transcribe(
+    Uint8List wav, {
+    required String locale,
+    List<String> hints = const [],
+  }) async {
+    if (!configured) {
+      throw const SpeechServiceFailure(CaptureError.recognitionUnavailable);
+    }
+    // At most 15 s of 16 kHz mono 16-bit audio.
+    if (wav.length < 44 || wav.length > 44 + 16000 * 2 * 15) return null;
+    final call = _call ?? _VoiceBridge.current?.call;
+    if (call == null) {
+      throw const SpeechServiceFailure(CaptureError.recognitionUnavailable);
+    }
+    final names = [
+      for (final h in hints.take(40))
+        if (h.trim().isNotEmpty && h.trim().length <= 40) h.trim(),
+    ];
+    final Map<String, dynamic> reply;
+    try {
+      reply = await call('hear', {
+        'audio': base64Encode(wav),
+        'locale': locale,
+        'hints': names,
+        'geminiVoiceOptIn': true,
+      });
+    } on TimeoutException {
+      throw const SpeechServiceFailure(CaptureError.offline);
+    } catch (error) {
+      final code = '$error'.replaceAll('Bad state: ', '');
+      if (code == 'quota' || code == 'busy') {
+        throw const SpeechServiceFailure(CaptureError.quota);
+      }
+      if (code.contains('ClientException') || code.contains('SocketException')) {
+        throw const SpeechServiceFailure(CaptureError.offline);
+      }
+      throw const SpeechServiceFailure(CaptureError.recognitionUnavailable);
+    }
+    final text = reply['text'];
+    if (reply['schema'] != 'vimo.hear.v1' || text is! String || text.length > 400) {
+      return null;
+    }
+    final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (clean.isEmpty) return null;
+    if (_readings.length >= 8) _readings.remove(_readings.keys.first);
+    _readings[clean] = (reading: reply['reading'], names: names);
+    if (_clips.length >= 8) _clips.remove(_clips.keys.first);
+    _clips[clean] = wav;
+    return clean;
   }
 }
 
@@ -251,6 +370,57 @@ Future<bool> sendVerifiedMilkExample({
     }
   }
   VoiceDriveState.examplesSkipped++;
+  return false;
+}
+
+/// Confirmed voice clips after which VIMO's own speech model is worth
+/// training and testing against Gemini (about 1.5–2 hours of speech).
+const vimoAiSampleGoal = 2000;
+
+/// After a confirmed save: the sentence's audio with Gemini's words and
+/// what the owner confirmed goes to the private Drive, as training data for
+/// VIMO's own speech model. Only for a person who turned VIMO AI on, only
+/// when the words matched what was confirmed. Retries briefly, then drops.
+Future<bool> sendVerifiedVoiceSample({
+  required Uint8List wav,
+  required String transcript,
+  required String cowName,
+  required double litres,
+  required String session,
+  bool Function()? stillCurrent,
+}) async {
+  final bridge = _VoiceBridge.current;
+  if (bridge == null || !VoiceDriveState.textConsent || !VoiceDriveState.voiceConsent) {
+    return false;
+  }
+  final cow = milkCowByName(cowName);
+  final cowId = cow == null ? '' : txt(cow, 'id');
+  final text = transcript.replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (!RegExp(r'^[A-Za-z0-9_-]{1,80}$').hasMatch(cowId) ||
+      text.isEmpty ||
+      text.length > 160 ||
+      wav.length < 44 ||
+      wav.length > 44 + 16000 * 2 * 15) {
+    return false;
+  }
+  final body = {
+    'eventId': _randomEventId(),
+    'wav': base64Encode(wav),
+    'transcript': text,
+    'label': {'cowId': cowId, 'litres': litres, 'session': session, 'heardBy': 'gemini'},
+  };
+  for (var attempt = 0; attempt < 3; attempt++) {
+    if (stillCurrent != null && !stillCurrent()) break;
+    if (!VoiceDriveState.voiceConsent) break;
+    try {
+      await bridge.call('sample', body);
+      VoiceDriveState.samplesSent++;
+      return true;
+    } catch (error) {
+      if ('$error'.contains('consent') || '$error'.contains('access')) break;
+      await Future<void>.delayed(Duration(seconds: 1 + attempt * 2));
+    }
+  }
   return false;
 }
 
@@ -328,7 +498,7 @@ class _VoiceBridgeScreenState extends State<VoiceBridgeScreen> {
     }
   }
 
-  Future<void> _setConsent({bool? text, bool? voice, bool? gemini}) async {
+  Future<void> _setConsent({bool? text, bool? voice, bool? gemini, bool? geminiVoice}) async {
     final bridge = _VoiceBridge.current;
     if (bridge == null) return;
     final nextText = text ?? VoiceDriveState.textConsent;
@@ -338,6 +508,7 @@ class _VoiceBridgeScreenState extends State<VoiceBridgeScreen> {
         'text': nextText,
         'voice': nextText && (voice ?? VoiceDriveState.voiceConsent),
         'gemini': gemini ?? VoiceDriveState.geminiOptIn,
+        'geminiVoice': geminiVoice ?? VoiceDriveState.geminiVoiceOptIn,
       });
       await bridge.refresh();
     } catch (_) {
@@ -402,7 +573,11 @@ class _VoiceBridgeScreenState extends State<VoiceBridgeScreen> {
   Widget build(BuildContext context) {
     final bridge = _VoiceBridge.current;
     final s = VoiceDriveState.lastSync;
-    final asr = vimoAsrEndpoint() != null;
+    final geminiHears = GeminiSpeechToText().configured;
+    final vimoAiOn = VoiceDriveState.textConsent &&
+        VoiceDriveState.voiceConsent &&
+        VoiceDriveState.geminiOptIn &&
+        VoiceDriveState.geminiVoiceOptIn;
     return Scaffold(
       appBar: AppBar(
         leading: const _BackButton(),
@@ -413,8 +588,8 @@ class _VoiceBridgeScreenState extends State<VoiceBridgeScreen> {
           padding: const EdgeInsets.all(20),
           children: [
             Text(bi('Status', 'நிலை'), style: Theme.of(context).textTheme.titleMedium),
-            _fact(bi('Speech recognition', 'குரல் அறிதல்'), asr
-                ? bi('VIMO private service', 'VIMO தனிப்பட்ட சேவை')
+            _fact(bi('Speech recognition (iPhone)', 'குரல் அறிதல் (iPhone)'), geminiHears
+                ? bi('Gemini (Free Tier)', 'Gemini (இலவசம்)')
                 : bi('Not set up — use Manual Entry', 'அமைக்கப்படவில்லை — கையால் பதிவு செய்யுங்கள்')),
             _fact('Google Drive', bridge == null
                 ? bi('Not connected', 'இணைக்கப்படவில்லை')
@@ -426,13 +601,38 @@ class _VoiceBridgeScreenState extends State<VoiceBridgeScreen> {
                 : VoiceDriveState.geminiOptIn
                     ? bi('On for unclear milk sentences', 'தெளிவில்லாத பால் வாக்கியங்களுக்கு இயங்கும்')
                     : bi('Available, not chosen', 'கிடைக்கும், தேர்வு செய்யவில்லை')),
+            _fact(bi('VIMO AI has learned from', 'VIMO AI கற்றது'),
+                bi('${VoiceDriveState.learnedExamples} confirmed sentences · ${VoiceDriveState.learnedSamples} voice clips',
+                    '${VoiceDriveState.learnedExamples} உறுதிசெய்த வாக்கியங்கள் · ${VoiceDriveState.learnedSamples} குரல் மாதிரிகள்')),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: LinearProgressIndicator(
+                      minHeight: 6,
+                      value: (VoiceDriveState.learnedSamples / vimoAiSampleGoal).clamp(0, 1).toDouble(),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    bi('Own voice model: about $vimoAiSampleGoal confirmed voice clips are needed before VIMO can be tested without Gemini.',
+                        'சொந்தக் குரல் மாடல்: Gemini இல்லாமல் VIMO-வைச் சோதிக்க சுமார் $vimoAiSampleGoal உறுதிசெய்த குரல் மாதிரிகள் தேவை.'),
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
             _fact(bi('Learned cow words', 'கற்ற மாட்டுச் சொற்கள்'),
                 '${VoiceDriveState.aliases.values.fold<int>(0, (n, l) => n + l.length)} · v${VoiceDriveState.aliasVersion}'),
             _fact(bi('Examples sent this session', 'இந்த அமர்வில் அனுப்பிய உதாரணங்கள்'),
                 '${VoiceDriveState.examplesSent}${VoiceDriveState.examplesSkipped > 0 ? ' (${VoiceDriveState.examplesSkipped} ${bi('skipped', 'தவிர்க்கப்பட்டது')})' : ''}'),
             _fact(bi('Last update', 'கடைசிப் புதுப்பிப்பு'), s == null ? '—' : '${s.hour.toString().padLeft(2, '0')}:${s.minute.toString().padLeft(2, '0')}'),
             _fact(bi('What learning updates', 'கற்றல் எதை மாற்றுகிறது'),
-                bi('Cow-name aliases only. No speech model is trained yet.', 'மாட்டுப் பெயர் மாற்றுச் சொற்கள் மட்டும். குரல் மாடல் இன்னும் பயிற்றுவிக்கப்படவில்லை.')),
+                bi('Daily: cow-name words, automatically. The voice clips are kept for training VIMO\'s own speech model.',
+                    'தினமும் தானாக: மாட்டுப் பெயர்ச் சொற்கள். குரல் மாதிரிகள் VIMO-வின் சொந்தக் குரல் மாடலைப் பயிற்றுவிக்கச் சேமிக்கப்படுகின்றன.')),
             const SizedBox(height: 16),
             if (bridge == null || vimoBridgeUrl.isEmpty) ...[
               TextField(
@@ -447,32 +647,29 @@ class _VoiceBridgeScreenState extends State<VoiceBridgeScreen> {
             ],
             if (bridge != null) ...[
               SwitchListTile.adaptive(
-                title: Text(bi('Learn from my corrections', 'என் திருத்தங்களிலிருந்து கற்றுக்கொள்')),
+                key: const ValueKey('vimo-ai-switch'),
+                title: Text(
+                  bi('VIMO AI for my voice', 'என் குரலுக்கு VIMO AI'),
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
                 subtitle: Text(bi(
-                  'After a milk entry is saved, the short sentence, cow and litres go to your private Drive. Never audio, never calls.',
-                  'பால் பதிவு சேமித்த பிறகு, சிறிய வாக்கியம், மாடு, லிட்டர் மட்டும் உங்கள் தனிப்பட்ட Drive-க்குச் செல்லும். ஒலி இல்லை, அழைப்புகள் இல்லை.',
+                  'Say the cow and litres on iPhone; Gemini (Free Tier) writes each milk sentence down and VIMO asks you to confirm. Every confirmed entry — the short sentence and its voice clip — is saved to your private Google Drive, so VIMO learns your words and can later replace Gemini. Google may use Free Tier content, including the audio, to improve its products, and people at Google may listen to it. Only milk entries; nothing else is recorded. Each family member decides for their own voice; turn off any time.',
+                  'iPhone-இல் மாடும் லிட்டரும் சொல்லுங்கள்; ஒவ்வொரு பால் வாக்கியத்தையும் Gemini (இலவசம்) எழுத்தாக்கும், VIMO உங்களிடம் உறுதி கேட்கும். உறுதிசெய்த ஒவ்வொரு பதிவும் — சிறிய வாக்கியமும் அதன் குரலும் — உங்கள் தனிப்பட்ட Google Drive-இல் சேமிக்கப்படும்; அதனால் VIMO உங்கள் சொற்களைக் கற்று, பின்னர் Gemini இல்லாமலே வேலை செய்யும். இலவச நிலையில் இந்தக் குரல் உட்பட உள்ளடக்கத்தை Google தன் சேவைகளை மேம்படுத்தப் பயன்படுத்தலாம்; Google ஊழியர்கள் கேட்கவும் கூடும். பால் பதிவு மட்டும்; வேறு எதுவும் பதிவாகாது. குடும்பத்தில் ஒவ்வொருவரும் தங்கள் குரலுக்குத் தாமே முடிவு செய்வார்கள்; எப்போது வேண்டுமானாலும் அணைக்கலாம்.',
                 )),
-                value: VoiceDriveState.textConsent,
-                onChanged: _busy || !VoiceDriveState.connected ? null : (v) => _setConsent(text: v, voice: v ? null : false),
+                value: vimoAiOn,
+                onChanged: _busy || !VoiceDriveState.connected || !VoiceDriveState.geminiSwitch
+                    ? null
+                    : (v) => _setConsent(text: v, voice: v, gemini: v, geminiVoice: v),
               ),
-              SwitchListTile.adaptive(
-                title: Text(bi('Also keep short samples of my voice', 'என் குரலின் சிறு மாதிரிகளையும் வைத்துக்கொள்')),
-                subtitle: Text(bi(
-                  'Off by default. Only your own voice, only sentences you confirmed, at most 15 seconds each. Each family member decides for their own voice.',
-                  'இயல்பாக அணைந்திருக்கும். உங்கள் குரல் மட்டும், நீங்கள் உறுதிசெய்த வாக்கியங்கள் மட்டும், ஒவ்வொன்றும் 15 வினாடிக்குள். குடும்பத்தில் ஒவ்வொருவரும் தங்கள் குரலுக்குத் தாமே முடிவு செய்வார்கள்.',
-                )),
-                value: VoiceDriveState.voiceConsent,
-                onChanged: _busy || !VoiceDriveState.textConsent ? null : (v) => _setConsent(voice: v),
-              ),
-              SwitchListTile.adaptive(
-                title: Text(bi('Let Gemini help with unclear milk sentences', 'தெளிவில்லாத பால் வாக்கியங்களுக்கு Gemini உதவட்டும்')),
-                subtitle: Text(bi(
-                  'Free Tier only. Sends one sentence with cow names replaced by codes (C1, C2). Google may use Free Tier text to improve its products. You confirm every entry.',
-                  'இலவச நிலை மட்டும். மாட்டுப் பெயர்கள் குறியீடுகளாக (C1, C2) மாற்றப்பட்ட ஒரு வாக்கியம் மட்டும் அனுப்பப்படும். இலவச உரையை Google தன் சேவைகளை மேம்படுத்தப் பயன்படுத்தலாம். ஒவ்வொரு பதிவையும் நீங்கள் உறுதிசெய்வீர்கள்.',
-                )),
-                value: VoiceDriveState.geminiOptIn,
-                onChanged: _busy || !VoiceDriveState.geminiSwitch ? null : (v) => _setConsent(gemini: v),
-              ),
+              if (!VoiceDriveState.geminiSwitch && VoiceDriveState.connected)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(
+                    bi('Gemini is not switched on in the bridge yet (GEMINI_ENABLED).', 'Bridge-இல் Gemini இன்னும் இயக்கப்படவில்லை (GEMINI_ENABLED).'),
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ),
+              const SizedBox(height: 8),
               TextButton(
                 onPressed: _busy ? null : _deleteMine,
                 child: Text(bi('Delete my learning data', 'என் கற்றல் தரவை நீக்கு')),

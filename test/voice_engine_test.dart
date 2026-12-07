@@ -44,10 +44,10 @@ class _Platform extends SpeechToTextPlatform {
 }
 
 class _FakeEngine implements VoiceEngine {
-  _FakeEngine(this.name, {this.startsOk = true});
+  _FakeEngine(this.name);
   @override
   final String name;
-  final bool startsOk;
+  final bool startsOk = true;
   bool disposed = false;
   @override
   final Map<String, Object?> facts = {};
@@ -91,69 +91,15 @@ void main() {
       logs.add('$type ${d['engine'] ?? d['reason'] ?? ''}'.trim());
   setUp(logs.clear);
 
-  test('offline voice off: the system engine, as today', () async {
+  test('the system engine is used', () async {
     final (engine, ok) = await createVoiceEngine(
-      offlineEnabled: false,
-      offlineModelPath: '/packs/asr-ta/pack.bin',
       system: () => _FakeEngine('system'),
-      offline: (_) => _FakeEngine('offline'),
       log: log,
     );
     expect(engine.name, 'system');
     expect(ok, isTrue);
     expect(logs, ['engine system']);
   });
-
-  test('offline on but no pack installed: system engine', () async {
-    final (engine, _) = await createVoiceEngine(
-      offlineEnabled: true,
-      system: () => _FakeEngine('system'),
-      log: log,
-    );
-    expect(engine.name, 'system');
-    expect(logs.first, 'engine_fallback offline pack not installed');
-  });
-
-  test('offline engine not built in yet: falls back to system', () async {
-    final (engine, _) = await createVoiceEngine(
-      offlineEnabled: true,
-      offlineModelPath: '/packs/asr-ta/pack.bin',
-      system: () => _FakeEngine('system'),
-      log: log,
-    );
-    expect(engine.name, 'system');
-    expect(logs.first, startsWith('engine_fallback VIMO offline voice'));
-  });
-
-  test('offline engine that starts is used', () async {
-    final offline = _FakeEngine('offline');
-    final (engine, ok) = await createVoiceEngine(
-      offlineEnabled: true,
-      offlineModelPath: '/packs/asr-ta/pack.bin',
-      system: () => _FakeEngine('system'),
-      offline: (_) => offline,
-      log: log,
-    );
-    expect(engine, same(offline));
-    expect(ok, isTrue);
-    expect(engine.isOffline, isTrue);
-  });
-
-  test(
-    'an offline engine that does not start is closed, then system',
-    () async {
-      final offline = _FakeEngine('offline', startsOk: false);
-      final (engine, _) = await createVoiceEngine(
-        offlineEnabled: true,
-        offlineModelPath: '/packs/asr-ta/pack.bin',
-        system: () => _FakeEngine('system'),
-        offline: (_) => offline,
-        log: log,
-      );
-      expect(engine.name, 'system');
-      expect(offline.disposed, isTrue);
-    },
-  );
 
   test('system engine: phone spelling of Tamil, on-device when offered, '
       'hotwords passed', () async {

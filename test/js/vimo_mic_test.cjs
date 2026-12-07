@@ -85,8 +85,12 @@ async function check(name, fn) {
     const s = await p.evaluate(() => segments[0]);
     assert.equal(s.head, 'RIFF');
     assert.equal(s.g, 1);
+    // Like a video: the screen is kept on while VIMO AI listens.
+    const screen = await p.evaluate(() => log.filter((e) => e.type === 'diag' && String(e.step).startsWith('screen-on')).map((e) => e.step));
+    assert.ok(screen.length > 0, 'screen wake lock was requested');
+    if (screen.includes('screen-on')) assert.equal(JSON.parse(await p.evaluate(() => vimoMic.held())).screen, true);
     await p.evaluate(() => vimoMic.stop(1, 'test'));
-    assert.deepEqual(JSON.parse(await p.evaluate(() => vimoMic.held())), { stream: false, context: false, node: false, buffered: 0 });
+    assert.deepEqual(JSON.parse(await p.evaluate(() => vimoMic.held())), { stream: false, context: false, node: false, buffered: 0, screen: false });
     await p.close();
   });
 
@@ -158,7 +162,7 @@ async function check(name, fn) {
     assert.equal(await p.evaluate(() => go(1)), 'ready');
     await p.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); });
     assert.deepEqual((await p.evaluate(() => phases())).slice(-1), ['1:interrupted/hidden']);
-    assert.deepEqual(JSON.parse(await p.evaluate(() => vimoMic.held())), { stream: false, context: false, node: false, buffered: 0 });
+    assert.deepEqual(JSON.parse(await p.evaluate(() => vimoMic.held())), { stream: false, context: false, node: false, buffered: 0, screen: false });
     // Still hidden: a new start is refused.
     assert.equal(await p.evaluate(() => go(2)), 'ERR:interruption-active');
     const n = await p.evaluate(() => segments.length);

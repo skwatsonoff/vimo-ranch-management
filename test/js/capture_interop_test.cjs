@@ -49,7 +49,7 @@ function utteranceWav() {
   await check('JS interruption reaches Dart: interrupted with reason, mic released', async () => {
     await p.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); });
     await p.waitForFunction(() => lines.includes('phase:interrupted:hidden'), null, { timeout: 4000 });
-    assert.deepEqual(JSON.parse(await p.evaluate(() => vimoMic.held())), { stream: false, context: false, node: false, buffered: 0 });
+    assert.deepEqual(JSON.parse(await p.evaluate(() => vimoMic.held())), { stream: false, context: false, node: false, buffered: 0, screen: false });
   });
   await check('start while still hidden is refused (interruption still observable)', async () => {
     await p.evaluate(() => probeStart());

@@ -1,15 +1,9 @@
-/// One sentence → one intent with its slots, the shape the self-test, the
-/// diagnostics report and (later) the dialogue use. Milk sentences come
-/// from the tested rules in voice_parser.dart; everything else is added in
-/// voice_intents_extra.dart, which is only asked when these rules find
-/// nothing.
+/// One sentence → one milk intent with its slots, from the tested rules in
+/// voice_parser.dart. VIMO AI handles milk entries only.
 library;
 
 import 'voice_diagnostics.dart' show VoiceReading;
-import 'voice_intents_extra.dart';
 import 'voice_parser.dart';
-
-export 'voice_intents_extra.dart' show extraIntent, personIn, amountsIn;
 
 /// Everything VIMO can understand in one sentence. [rewrite] applies the
 /// owner's own corrections first (on-device learning).
@@ -20,37 +14,10 @@ VoiceReading understandVoice(
   String Function(String text)? rewrite,
 }) {
   final heard = rewrite == null ? text : rewrite(text);
-  final c = parseVoiceCommand(heard, cows, aliases: aliases);
-  final milk = readingFromCommand(c);
-  final tokens = voiceTokens(heard);
-  // "150 இல்லை 250 ரூபாய்": a corrected amount of money.
-  if (c.correction && milk.intent != 'edit_last') {
-    final money = amountsIn(tokens);
-    if (money.isNotEmpty) {
-      return (intent: 'edit_last', slots: {'amount': money.last});
-    }
-  }
-  // A clear milk entry, removal or correction stays with the milk rules.
-  final sureMilk =
-      milk.intent == 'milk_record' &&
-      milk.slots['cow'] != null &&
-      milk.slots['liters'] != null;
-  if (const {'edit_last', 'delete_last'}.contains(milk.intent)) return milk;
-  final extra = extraIntent(heard, cows: cows, aliases: aliases);
-  // A sentence with its own ranch words (expense, feed, doctor, a new cow,
-  // a question…) is that, even when it also names a cow and a number.
-  if (extra != null && !(sureMilk && _weakOverMilk.contains(extra.intent))) {
-    return extra;
-  }
-  if (milk.intent == 'sell_milk') return _withPerson(milk, tokens);
-  return milk;
+  // VIMO AI understands milk entries only (record, correct, remove, sale
+  // warning, yes/no, finish); anything else is "unknown".
+  return readingFromCommand(parseVoiceCommand(heard, cows, aliases: aliases));
 }
-
-/// Intents that never replace a clear "cow + litres" milk entry.
-const _weakOverMilk = {'payment', 'unknown'};
-
-VoiceReading _withPerson(VoiceReading sale, List<String> tokens) =>
-    (intent: sale.intent, slots: {...sale.slots, 'name': personIn(tokens)});
 
 /// Reads [text] for a ranch with [cows] (and their other spellings).
 VoiceReading understandMilkVoice(

@@ -190,7 +190,6 @@ List<String> voiceHotwords({int limit = 120}) {
     words.addAll(extra);
   }
   words.addAll(learnedVoiceWords());
-  words.addAll(knownPeopleNames().take(40));
   return words.where((w) => w.trim().isNotEmpty).take(limit).toList();
 }
 
@@ -220,4 +219,60 @@ MilkRecognitionModel milkRecognitionModel() {
     for (final (_, row) in _lessonRows())
       if (row['kind'] == 'example') (txt(row, 'heard'), txt(row, 'meant')),
   ], cows, aliases: aliases);
+}
+
+/// Turns VIMO's voice log on (on this phone only): called once at start-up.
+Future<void> startVoiceDiagnostics() async {
+  try {
+    await HiveDiagnosticsStore.open();
+  } catch (_) {}
+  MicPermission.log = VoiceDiagnostics.log;
+}
+
+/// A titled glass section (language packs, legacy recordings).
+class _ReportSection extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final List<Widget> children;
+  const _ReportSection({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.children,
+  });
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: Space.s16),
+    child: Glass(
+      radius: Gold.r21,
+      padding: const EdgeInsets.all(Space.s16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(icon, color: Ink.violetDeep, size: 20),
+              const SizedBox(width: Space.s8),
+              Expanded(
+                child: AppText(
+                  title,
+                  style: TextStyle(
+                    fontSize: Gold.t16 + 1,
+                    fontWeight: FontWeight.w700,
+                    color: Ink.navy,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: Space.s4),
+          AppText(subtitle, style: TextStyle(fontSize: 13, color: Ink.muted)),
+          const SizedBox(height: Space.s12),
+          ...children,
+        ],
+      ),
+    ),
+  );
 }

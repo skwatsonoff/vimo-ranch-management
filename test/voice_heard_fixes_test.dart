@@ -15,23 +15,6 @@ void main() {
   ({String intent, Map<String, Object?> slots}) read(String t) =>
       understandVoice(t, cows: cows, aliases: aliases);
 
-  test('pregnancy heard as "சினை உருதியானது"', () {
-    final r = read('வல்லியமா சனை உருதியானது.');
-    expect(r.intent, 'pregnancy_confirmed');
-    expect(r.slots['cow'], 'Valliyamma');
-    expect(read('சலங்கை, சன உருதியாவிட்டது.').intent, 'pregnancy_confirmed');
-  });
-
-  test('limping heard as "நொந்துது"', () {
-    final r = read('மைநா மாடு நொந்துது');
-    expect(r.intent, 'symptom');
-    expect(r.slots['symptoms'], ['limping']);
-  });
-
-  test('injection heard as "ஊஷி"', () {
-    expect(read('மயினா மாட்டுக்கு ஊஷி போட்டேன்.').intent, 'vaccination');
-  });
-
   test('litres glued or misspelt still count', () {
     expect(
       read('நேற்று மாலை செவந்தி பத்திலிட்டர் கொடுத்துச்சி').slots['liters'],
@@ -55,10 +38,6 @@ void main() {
     expect(voiceTokens('கரப்பலைக்கு 3 லிட்டர் அடு பண்ணு'), contains('add'));
     expect(voiceTokens('ஆடு வாங்கினேன்'), contains('ஆடு'));
     expect(voiceTokens('ஆர் வந்தாங்க'), contains('ஆர்'));
-  });
-
-  test('"twenty five kilos" is 25', () {
-    expect(read('bought twenty five kilos of bran').slots['qty'], 25);
   });
 
   test('"five leaders" is five litres (Whistle, English)', () {
