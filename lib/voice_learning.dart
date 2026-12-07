@@ -227,9 +227,6 @@ Future<void> startVoiceDiagnostics() async {
     await HiveDiagnosticsStore.open();
   } catch (_) {}
   MicPermission.log = VoiceDiagnostics.log;
-  try {
-    if (!Hive.isBoxOpen(languagePackBox)) await Hive.openBox(languagePackBox);
-  } catch (_) {}
 }
 
 /// A titled glass section (language packs, legacy recordings).

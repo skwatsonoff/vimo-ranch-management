@@ -29,7 +29,6 @@ jobs:
         # Empty means voice shows "not set up" and Manual Entry.
         run: >-
           flutter build web --release --no-pub
-          --dart-define=VIMO_ASR_URL=${{ vars.VIMO_ASR_URL }}
           --dart-define=VIMO_BRIDGE_URL=${{ vars.VIMO_BRIDGE_URL }}
       - name: Prepare offline app shell
         run: |

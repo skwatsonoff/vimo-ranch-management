@@ -56,16 +56,12 @@ import 'milk_recognition_model.dart';
 import 'mic_permission.dart';
 import 'voice_diagnostics.dart';
 import 'voice_understanding.dart';
-import 'language_packs.dart';
 import 'voice_engine.dart';
 import 'voice_capture.dart';
 import 'voice_capture_platform.dart';
 import 'voice_capture_engine.dart';
-import 'voice_asr_remote.dart';
 import 'milk_gemini.dart';
 import 'voice_training_core.dart';
-import 'language_pack_store.dart';
-import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:crypto/crypto.dart';
 
 part 'interface.dart';
@@ -109,7 +105,6 @@ part 'voice_milk.dart';
 part 'milk_entry.dart';
 part 'voice_learning.dart';
 part 'voice_bridge.dart';
-part 'language_pack_screen.dart';
 part 'voice_training_screen.dart';
 
 bool firebaseReady = false;

@@ -365,18 +365,11 @@ CaptureBackend? Function()? debugCaptureBackend;
 @visibleForTesting
 SpeechToTextService? debugSpeechToText;
 
-/// Speech-to-text for the iPhone capture path: VIMO's own runner when one
-/// is built in, otherwise Gemini through the owner's bridge (Free Tier, for
-/// a person who chose "Let Gemini hear my voice"). Not set up: says so.
+/// Speech-to-text for the iPhone capture path: Gemini through the owner's
+/// bridge (Free Tier), for a person who turned on VIMO AI. Not set up:
+/// says so, and Manual Entry stays open.
 SpeechToTextService voiceSpeechToText() =>
-    debugSpeechToText ??
-    (vimoAsrEndpoint() == null
-        ? GeminiSpeechToText()
-        : RemoteSpeechToText(
-            endpoint: vimoAsrEndpoint(),
-            idToken: _firebaseIdToken,
-            ranchId: ranchId,
-          ));
+    debugSpeechToText ?? GeminiSpeechToText();
 
 class VoiceMilkScreen extends StatefulWidget {
   const VoiceMilkScreen({super.key});
@@ -814,8 +807,6 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     try {
       if (_engine == null) {
         final (engine, started) = await createVoiceEngine(
-          offlineEnabled: voiceOfflineBetaEnabled(),
-          offlineModelPath: offlineVoiceModelPath(_locale),
           log: VoiceDiagnostics.log,
         );
         _engine = engine;

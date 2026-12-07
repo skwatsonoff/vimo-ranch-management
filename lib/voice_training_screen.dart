@@ -755,3 +755,14 @@ class _ProgressRing extends StatelessWidget {
     );
   }
 }
+
+/// The language of a training sentence, as the owner reads it.
+String packLanguageName(String code) => switch (code) {
+  'ta' => bi('Tamil', 'தமிழ்'),
+  'ta-Latn' => bi('Tanglish', 'தமிழ் (English எழுத்தில்)'),
+  'en' => 'English',
+  _ =>
+    appLanguages
+        .firstWhere((l) => l.code == code, orElse: () => appLanguages.first)
+        .native,
+};

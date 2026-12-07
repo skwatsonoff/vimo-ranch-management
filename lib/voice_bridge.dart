@@ -478,8 +478,7 @@ class _VoiceBridgeScreenState extends State<VoiceBridgeScreen> {
   Widget build(BuildContext context) {
     final bridge = _VoiceBridge.current;
     final s = VoiceDriveState.lastSync;
-    final asr = vimoAsrEndpoint() != null;
-    final geminiHears = !asr && GeminiSpeechToText().configured;
+    final geminiHears = GeminiSpeechToText().configured;
     return Scaffold(
       appBar: AppBar(
         leading: const _BackButton(),
@@ -490,11 +489,9 @@ class _VoiceBridgeScreenState extends State<VoiceBridgeScreen> {
           padding: const EdgeInsets.all(20),
           children: [
             Text(bi('Status', 'நிலை'), style: Theme.of(context).textTheme.titleMedium),
-            _fact(bi('Speech recognition (iPhone)', 'குரல் அறிதல் (iPhone)'), asr
-                ? bi('VIMO private service', 'VIMO தனிப்பட்ட சேவை')
-                : geminiHears
-                    ? bi('Gemini (Free Tier)', 'Gemini (இலவசம்)')
-                    : bi('Not set up — use Manual Entry', 'அமைக்கப்படவில்லை — கையால் பதிவு செய்யுங்கள்')),
+            _fact(bi('Speech recognition (iPhone)', 'குரல் அறிதல் (iPhone)'), geminiHears
+                ? bi('Gemini (Free Tier)', 'Gemini (இலவசம்)')
+                : bi('Not set up — use Manual Entry', 'அமைக்கப்படவில்லை — கையால் பதிவு செய்யுங்கள்')),
             _fact('Google Drive', bridge == null
                 ? bi('Not connected', 'இணைக்கப்படவில்லை')
                 : VoiceDriveState.connected
