@@ -365,11 +365,13 @@ CaptureBackend? Function()? debugCaptureBackend;
 @visibleForTesting
 SpeechToTextService? debugSpeechToText;
 
-/// VIMO's private speech-to-text runner, when one is approved and set.
+/// Speech-to-text for the iPhone capture path: VIMO's own runner when one
+/// is built in, otherwise Gemini through the owner's bridge (Free Tier, for
+/// a person who chose "Let Gemini hear my voice"). Not set up: says so.
 SpeechToTextService voiceSpeechToText() =>
     debugSpeechToText ??
     (vimoAsrEndpoint() == null
-        ? const UnavailableSpeechToText()
+        ? GeminiSpeechToText()
         : RemoteSpeechToText(
             endpoint: vimoAsrEndpoint(),
             idToken: _firebaseIdToken,
@@ -904,6 +906,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     // The Tamil speaking voice is separate: failing to find one leaves
     // text replies and the microphone working.
     unawaited(_setupVoice());
+    // Gemini hearing depends on this person's choice in Drive: read it first.
+    if (VoiceDriveState.lastSync == null) await refreshVoiceLessons();
     if (!mounted) return;
     final ready = await _capture!.initialize();
     if (!mounted) return;
@@ -4075,7 +4079,7 @@ class _CaptureCard extends StatelessWidget {
     ),
     'capture-recognitionUnavailable' => (
       bi('Voice recognition is not set up yet', 'குரல் அறிதல் இன்னும் அமைக்கப்படவில்லை'),
-      bi("VIMO's private speech service is not switched on for this app yet. Please use Manual Entry.", 'VIMO-வின் தனிப்பட்ட குரல் சேவை இன்னும் இயக்கப்படவில்லை. கையால் பதிவு செய்யுங்கள்.'),
+      bi('To use voice on iPhone, open Settings → VIMO Voice and turn on "Let Gemini hear my voice". Until then, please use Manual Entry.', 'iPhone-இல் குரலைப் பயன்படுத்த Settings → VIMO குரல் திறந்து "என் குரலை Gemini கேட்கட்டும்" இயக்குங்கள். அதுவரை கையால் பதிவு செய்யுங்கள்.'),
       null,
       CupertinoIcons.info_circle_fill,
     ),

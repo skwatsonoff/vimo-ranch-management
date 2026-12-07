@@ -32,6 +32,7 @@ function makeWorld() {
     geminiCalls: 0,
     geminiBodies: [],
     files: new Map(), // path -> {content, trashed}
+    cache: {},
   };
   const reply = (data, status = 200) => ({getResponseCode: () => status, getContentText: () => JSON.stringify(data)});
   function folderAt(p) {
@@ -88,6 +89,11 @@ function makeWorld() {
       getProperty: k => (k in w.props ? w.props[k] : null),
       setProperty: (k, v) => { w.props[k] = v; },
       deleteProperty: k => { delete w.props[k]; },
+      getProperties: () => Object.assign({}, w.props),
+    })},
+    CacheService: {getScriptCache: () => ({
+      get: k => (w.cache[k] === undefined ? null : w.cache[k]),
+      put: (k, v) => { w.cache[k] = v; },
     })},
     ScriptApp: {getOAuthToken: () => 'script-token'},
     LockService: {getScriptLock: () => ({tryLock: () => true, releaseLock: () => {}})},
@@ -307,6 +313,92 @@ check('errors never echo request content', () => {
   const w = makeWorld();
   const out = w.runtime.doPost({postData: {contents: '{"op":"milk","text":"கண்மணி' }});
   assert.deepEqual(out, {error: 'unavailable'});
+});
+
+function wav(seconds = 1, {rate = 16000, channels = 1} = {}) {
+  const data = Math.round(rate * seconds) * 2 * channels;
+  const b = Buffer.alloc(44 + data);
+  b.write('RIFF', 0); b.writeUInt32LE(36 + data, 4); b.write('WAVE', 8);
+  b.write('fmt ', 12); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(channels, 22);
+  b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2 * channels, 28); b.writeUInt16LE(2 * channels, 32);
+  b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(data, 40);
+  return b.toString('base64');
+}
+const hearReply = text => JSON.stringify({schema: 'vimo.hear.v1', text});
+const hearPost = (w, over = {}) => w.post({op: 'hear', request: undefined, geminiOptIn: undefined,
+  geminiVoiceOptIn: true, audio: wav(), locale: 'ta-IN', hints: ['லட்சுமி', 'Kanmani'], ...over});
+
+check('hear: opted-in recorder gets the transcript; audio goes inline, never to Drive', () => {
+  const w = makeWorld();
+  w.geminiText = hearReply('  லட்சுமி   5 லிட்டர் ');
+  const r = hearPost(w);
+  assert.deepEqual(JSON.parse(JSON.stringify(r)), {ok: true, schema: 'vimo.hear.v1', text: 'லட்சுமி 5 லிட்டர்'});
+  assert.equal(w.geminiCalls, 1);
+  const sent = JSON.parse(w.geminiBodies[0]);
+  assert.equal(sent.contents[0].parts[0].inlineData.mimeType, 'audio/wav');
+  assert.ok(sent.contents[0].parts[1].text.includes('Kanmani'));
+  assert.ok(!w.geminiBodies[0].includes('ranch_1') && !w.geminiBodies[0].includes('uid-1'));
+  assert.equal([...w.files.keys()].filter(k => !w.files.get(k).dir).length, 0);
+  assert.ok(Object.keys(w.props).some(k => k.startsWith('GEMINI_AUDIO_COUNT_')));
+});
+
+check('hear: no opt-in, viewer role, kill switch or billing on → zero Gemini calls', () => {
+  let w = makeWorld();
+  assert.deepEqual(hearPost(w, {geminiVoiceOptIn: false}), {error: 'consent'});
+  w = makeWorld(); w.member.role = 'Viewer';
+  assert.deepEqual(hearPost(w), {error: 'access'});
+  w = makeWorld(); delete w.props.GEMINI_ENABLED;
+  assert.deepEqual(hearPost(w), {error: 'billing'});
+  w = makeWorld(); w.billing = {billingEnabled: true};
+  assert.deepEqual(hearPost(w), {error: 'billing'});
+  assert.equal(w.geminiCalls, 0);
+});
+
+check('hear: only short 16 kHz mono WAV is accepted', () => {
+  const w = makeWorld();
+  for (const audio of ['', 'not base64!', wav(1, {rate: 44100}), wav(1, {channels: 2}), wav(16), wav(0.05),
+    Buffer.from('hello world, not a wav file at all, definitely').toString('base64')]) {
+    assert.deepEqual(hearPost(w, {audio}), {error: 'input'});
+  }
+  assert.equal(w.geminiCalls, 0);
+});
+
+check('hear: own daily voice quota; 429 never retried; bad replies dropped', () => {
+  let w = makeWorld();
+  w.props.GEMINI_AUDIO_RANCH_DAILY = '2';
+  w.geminiText = hearReply('ஒன்று');
+  assert.equal(hearPost(w).ok, true);
+  assert.equal(hearPost(w).ok, true);
+  assert.deepEqual(hearPost(w), {error: 'quota'});
+  assert.equal(w.geminiCalls, 2);
+  w.geminiText = makeWorld().geminiText;
+  assert.equal(w.post().ok, true, 'text quota is separate');
+  w = makeWorld(); w.geminiStatus = 429;
+  assert.deepEqual(hearPost(w), {error: 'quota'});
+  assert.equal(w.geminiCalls, 1);
+  for (const bad of ['not json', JSON.stringify({schema: 'other', text: 'x'}), hearReply('x'.repeat(401)),
+    JSON.stringify({schema: 'vimo.hear.v1', text: 5})]) {
+    w = makeWorld(); w.geminiText = bad;
+    assert.deepEqual(hearPost(w), {error: 'unavailable'});
+  }
+});
+
+check('free check is cached for 60 s per key; a new key is checked again', () => {
+  const w = makeWorld();
+  w.geminiText = hearReply('ஒன்று');
+  hearPost(w); hearPost(w);
+  assert.equal(w.calls.filter(u => u.includes('cloudbilling')).length, 1);
+  w.props.GEMINI_API_KEY = 'another-key';
+  hearPost(w);
+  assert.equal(w.calls.filter(u => u.includes('cloudbilling')).length, 2);
+});
+
+check('consent stores and reports the separate Gemini voice choice', () => {
+  const w = makeWorld();
+  w.post({op: 'consent', text: false, voice: false, gemini: false, geminiVoice: true});
+  const s = w.post({op: 'status'});
+  assert.equal(s.consent.geminiVoice, true);
+  assert.equal(s.consent.gemini, false);
 });
 
 for (const r of results) console.log(r.join(' | '));

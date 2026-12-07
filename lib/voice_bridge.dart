@@ -55,6 +55,9 @@ class VoiceDriveState {
   static bool textConsent = false;
   static bool voiceConsent = false;
   static bool geminiOptIn = false;
+
+  /// This person chose "Let Gemini hear my voice" (iPhone voice entry).
+  static bool geminiVoiceOptIn = false;
   static bool geminiSwitch = false;
   static int aliasVersion = 0;
   static int examplesSent = 0;
@@ -70,7 +73,7 @@ class VoiceDriveState {
   static Set<String> conflicts = const {};
 
   static void reset() {
-    connected = textConsent = voiceConsent = geminiOptIn = geminiSwitch = false;
+    connected = textConsent = voiceConsent = geminiOptIn = geminiVoiceOptIn = geminiSwitch = false;
     aliasVersion = examplesSent = examplesSkipped = 0;
     lastSync = null;
     lastError = null;
@@ -135,6 +138,7 @@ class _VoiceBridge {
     VoiceDriveState.textConsent = consent['text'] == true;
     VoiceDriveState.voiceConsent = consent['voice'] == true;
     VoiceDriveState.geminiOptIn = consent['gemini'] == true;
+    VoiceDriveState.geminiVoiceOptIn = consent['geminiVoice'] == true;
     VoiceDriveState.geminiSwitch = status['geminiSwitch'] == true;
     final lessons = await call('lessons');
     final byId = {
@@ -181,6 +185,77 @@ Future<void> refreshVoiceLessons() async {
     VoiceDiagnostics.log('drive_sync_unavailable', {'error': VoiceDriveState.lastError});
   } finally {
     _driveSync = null;
+  }
+}
+
+/// Speech-to-text through the owner's bridge and Gemini (Free Tier), for a
+/// person who chose "Let Gemini hear my voice". One sentence of 16 kHz WAV
+/// goes to the bridge, which checks the free project and the quota, asks
+/// Gemini for the words, and returns only text. Nothing is kept anywhere.
+class GeminiSpeechToText implements SpeechToTextService {
+  GeminiSpeechToText({
+    Future<Map<String, dynamic>> Function(String op, Map<String, Object?> fields)? call,
+    bool Function()? ready,
+  }) : _call = call, // ignore: prefer_initializing_formals
+       _ready = ready; // ignore: prefer_initializing_formals
+
+  final Future<Map<String, dynamic>> Function(String op, Map<String, Object?> fields)? _call;
+  final bool Function()? _ready;
+
+  @override
+  String get name => 'gemini-bridge';
+
+  @override
+  bool get configured =>
+      _ready?.call() ??
+      (_VoiceBridge.current != null &&
+          VoiceDriveState.geminiSwitch &&
+          VoiceDriveState.geminiVoiceOptIn);
+
+  @override
+  Future<String?> transcribe(
+    Uint8List wav, {
+    required String locale,
+    List<String> hints = const [],
+  }) async {
+    if (!configured) {
+      throw const SpeechServiceFailure(CaptureError.recognitionUnavailable);
+    }
+    // At most 15 s of 16 kHz mono 16-bit audio.
+    if (wav.length < 44 || wav.length > 44 + 16000 * 2 * 15) return null;
+    final call = _call ?? _VoiceBridge.current?.call;
+    if (call == null) {
+      throw const SpeechServiceFailure(CaptureError.recognitionUnavailable);
+    }
+    final Map<String, dynamic> reply;
+    try {
+      reply = await call('hear', {
+        'audio': base64Encode(wav),
+        'locale': locale,
+        'hints': [
+          for (final h in hints.take(40))
+            if (h.trim().isNotEmpty && h.trim().length <= 40) h.trim(),
+        ],
+        'geminiVoiceOptIn': true,
+      });
+    } on TimeoutException {
+      throw const SpeechServiceFailure(CaptureError.offline);
+    } catch (error) {
+      final code = '$error'.replaceAll('Bad state: ', '');
+      if (code == 'quota' || code == 'busy') {
+        throw const SpeechServiceFailure(CaptureError.quota);
+      }
+      if (code.contains('ClientException') || code.contains('SocketException')) {
+        throw const SpeechServiceFailure(CaptureError.offline);
+      }
+      throw const SpeechServiceFailure(CaptureError.recognitionUnavailable);
+    }
+    final text = reply['text'];
+    if (reply['schema'] != 'vimo.hear.v1' || text is! String || text.length > 400) {
+      return null;
+    }
+    final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return clean.isEmpty ? null : clean;
   }
 }
 
@@ -328,7 +403,7 @@ class _VoiceBridgeScreenState extends State<VoiceBridgeScreen> {
     }
   }
 
-  Future<void> _setConsent({bool? text, bool? voice, bool? gemini}) async {
+  Future<void> _setConsent({bool? text, bool? voice, bool? gemini, bool? geminiVoice}) async {
     final bridge = _VoiceBridge.current;
     if (bridge == null) return;
     final nextText = text ?? VoiceDriveState.textConsent;
@@ -338,6 +413,7 @@ class _VoiceBridgeScreenState extends State<VoiceBridgeScreen> {
         'text': nextText,
         'voice': nextText && (voice ?? VoiceDriveState.voiceConsent),
         'gemini': gemini ?? VoiceDriveState.geminiOptIn,
+        'geminiVoice': geminiVoice ?? VoiceDriveState.geminiVoiceOptIn,
       });
       await bridge.refresh();
     } catch (_) {
@@ -403,6 +479,7 @@ class _VoiceBridgeScreenState extends State<VoiceBridgeScreen> {
     final bridge = _VoiceBridge.current;
     final s = VoiceDriveState.lastSync;
     final asr = vimoAsrEndpoint() != null;
+    final geminiHears = !asr && GeminiSpeechToText().configured;
     return Scaffold(
       appBar: AppBar(
         leading: const _BackButton(),
@@ -413,9 +490,11 @@ class _VoiceBridgeScreenState extends State<VoiceBridgeScreen> {
           padding: const EdgeInsets.all(20),
           children: [
             Text(bi('Status', 'நிலை'), style: Theme.of(context).textTheme.titleMedium),
-            _fact(bi('Speech recognition', 'குரல் அறிதல்'), asr
+            _fact(bi('Speech recognition (iPhone)', 'குரல் அறிதல் (iPhone)'), asr
                 ? bi('VIMO private service', 'VIMO தனிப்பட்ட சேவை')
-                : bi('Not set up — use Manual Entry', 'அமைக்கப்படவில்லை — கையால் பதிவு செய்யுங்கள்')),
+                : geminiHears
+                    ? bi('Gemini (Free Tier)', 'Gemini (இலவசம்)')
+                    : bi('Not set up — use Manual Entry', 'அமைக்கப்படவில்லை — கையால் பதிவு செய்யுங்கள்')),
             _fact('Google Drive', bridge == null
                 ? bi('Not connected', 'இணைக்கப்படவில்லை')
                 : VoiceDriveState.connected
@@ -472,6 +551,15 @@ class _VoiceBridgeScreenState extends State<VoiceBridgeScreen> {
                 )),
                 value: VoiceDriveState.geminiOptIn,
                 onChanged: _busy || !VoiceDriveState.geminiSwitch ? null : (v) => _setConsent(gemini: v),
+              ),
+              SwitchListTile.adaptive(
+                title: Text(bi('Let Gemini hear my voice (iPhone voice entry)', 'என் குரலை Gemini கேட்கட்டும் (iPhone குரல் பதிவு)')),
+                subtitle: Text(bi(
+                  'Free Tier only. While you are recording milk, each spoken sentence (up to 15 seconds) goes to Google Gemini to be written down. Google may use Free Tier content, including this audio, to improve its products, and people at Google may listen to it. Nothing is stored by VIMO. Each family member decides for their own voice.',
+                  'இலவச நிலை மட்டும். பால் பதிவு செய்யும்போது, நீங்கள் பேசும் ஒவ்வொரு வாக்கியமும் (15 வினாடிக்குள்) எழுத்தாக்க Google Gemini-க்குச் செல்லும். இலவச நிலையில் இந்தக் குரல் உட்பட உள்ளடக்கத்தை Google தன் சேவைகளை மேம்படுத்தப் பயன்படுத்தலாம்; Google ஊழியர்கள் கேட்கவும் கூடும். VIMO எதையும் சேமிக்காது. குடும்பத்தில் ஒவ்வொருவரும் தங்கள் குரலுக்குத் தாமே முடிவு செய்வார்கள்.',
+                )),
+                value: VoiceDriveState.geminiVoiceOptIn,
+                onChanged: _busy || !VoiceDriveState.geminiSwitch ? null : (v) => _setConsent(geminiVoice: v),
               ),
               TextButton(
                 onPressed: _busy ? null : _deleteMine,
