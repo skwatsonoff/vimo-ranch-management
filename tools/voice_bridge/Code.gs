@@ -206,6 +206,7 @@ function status(who) {
     geminiSwitch: prop('GEMINI_ENABLED') === 'true',
     model: GEMINI_MODEL,
     canRecord: who.canRecord,
+    learned: learningTotals(who),
   };
 }
 
@@ -266,27 +267,70 @@ function example(who, folder, body) {
   const month = keep.receivedAt.slice(0, 7);
   const created = writeOnce(child(child(folder, 'examples'), month), who.person + '-' + key + '.json',
     JSON.stringify(keep));
+  if (created) countLearning(who, 'examples');
   return {ok: true, duplicate: !created};
+}
+
+// How much VIMO AI has collected, per person (so "delete my data" can
+// take that person's share away). Script properties, no content.
+function learningKey(who) {
+  return 'VIMO_LEARN_' + who.ranch + '_' + who.person;
+}
+
+function countLearning(who, kind) {
+  const key = learningKey(who);
+  let counts = {examples: 0, samples: 0};
+  try { counts = Object.assign(counts, JSON.parse(prop(key) || '{}')); } catch (_) {}
+  counts[kind] = (Number(counts[kind]) || 0) + 1;
+  properties.setProperty(key, JSON.stringify(counts));
+}
+
+function learningTotals(who) {
+  const totals = {examples: 0, samples: 0};
+  const prefix = 'VIMO_LEARN_' + who.ranch + '_';
+  const all = properties.getProperties();
+  for (const name of Object.keys(all)) {
+    if (!name.startsWith(prefix)) continue;
+    try {
+      const c = JSON.parse(all[name]);
+      totals.examples += Number(c.examples) || 0;
+      totals.samples += Number(c.samples) || 0;
+    } catch (_) {}
+  }
+  return totals;
 }
 
 function sample(who, folder, body) {
   const consentNow = consentRecord(folder, who);
   if (!consentNow.text || !consentNow.voice) return {error: 'consent'};
+  if (!who.canRecord) return {error: 'access'};
   if (!/^[a-f0-9]{32}$/.test(body.eventId || '') || typeof body.wav !== 'string' ||
       body.wav.length > 700000 || typeof body.transcript !== 'string' ||
       !body.transcript.length || body.transcript.length > 160) return {error: 'input'};
-  const bytes = Utilities.base64Decode(body.wav);
+  // What the owner confirmed for this sentence (optional, from voice entry).
+  const label = body.label;
+  if (label !== undefined && label !== null &&
+      (typeof label !== 'object' || typeof label.cowId !== 'string' ||
+       !/^[A-Za-z0-9_-]{1,80}$/.test(label.cowId) || typeof label.litres !== 'number' ||
+       !isFinite(label.litres) || label.litres <= 0 || label.litres > MAX_LITRES ||
+       !['Morning', 'Evening'].includes(label.session) ||
+       !['gemini', 'legacy'].includes(label.heardBy))) return {error: 'input'};
+  let bytes;
+  try { bytes = Utilities.base64Decode(body.wav); } catch (_) { return {error: 'input'}; }
   // At most ~15 s of 16 kHz mono 16-bit WAV.
   if (bytes.length < 44 || bytes.length > 44 + 16000 * 2 * 15 ||
-      String.fromCharCode.apply(null, bytes.slice(0, 4)) !== 'RIFF' ||
-      String.fromCharCode.apply(null, bytes.slice(8, 12)) !== 'WAVE') return {error: 'input'};
+      String.fromCharCode.apply(null, bytes.slice(0, 4).map(b => b & 255)) !== 'RIFF' ||
+      String.fromCharCode.apply(null, bytes.slice(8, 12).map(b => b & 255)) !== 'WAVE') return {error: 'input'};
   const key = sha256Hex(who.ranch + '/' + who.person + '/' + body.eventId).slice(0, 40);
   const dir = child(child(folder, 'audio-opt-in'), who.person);
   const created = writeOnce(dir, key + '.wav', Utilities.newBlob(bytes, 'audio/wav'));
   writeOnce(dir, key + '.json', JSON.stringify({
     schema: 'vimo.sample.v1', eventId: body.eventId, transcript: body.transcript,
+    confirmed: label ? {cowId: label.cowId, litres: label.litres, session: label.session} : null,
+    heardBy: label ? label.heardBy : 'legacy',
     receivedAt: new Date().toISOString(),
   }));
+  if (created) countLearning(who, 'samples');
   return {ok: true, duplicate: !created};
 }
 
@@ -329,6 +373,7 @@ function deleteMine(who, folder) {
   const consentDir = folder.getFoldersByName('consent');
   if (consentDir.hasNext()) trash(consentDir.next());
   properties.setProperty('VIMO_REBUILD_' + who.ranch, 'pending');
+  properties.deleteProperty(learningKey(who));
   return {ok: true, removed};
 }
 

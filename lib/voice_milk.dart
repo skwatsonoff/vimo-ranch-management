@@ -585,6 +585,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     }
     final engine = _engine;
     _capture?.controller.stop('navigation');
+    // Audio and readings of unconfirmed sentences never outlive the screen.
+    GeminiSpeechToText.forgetReadings();
     if (engine != null) _quietly(engine.dispose);
     _quietly(_tts.stop);
     _keepAwake(false);
@@ -2487,6 +2489,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
           ? ''
           : [for (final i in guess.tokens.toList()..sort()) if (i < words.length) words[i]].join(' ');
       final corrected = parsed.cow?.name != e.cow || parsed.litres != e.litres;
+      // Heard by Gemini on iPhone: its audio is still in memory.
+      final clip = GeminiSpeechToText.clipFor(heard, voiceRewrite);
       unawaited(sendVerifiedMilkExample(
         heard: heard,
         cowName: e.cow,
@@ -2494,9 +2498,21 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         litres: e.litres,
         session: e.session,
         corrected: corrected,
-        provenance: 'vimo',
+        provenance: clip != null ? 'gemini' : 'vimo',
         stillCurrent: current,
       ));
+      // Only sentences whose words already gave the confirmed cow and
+      // litres: the words are then a trustworthy label for the audio.
+      if (clip != null && !corrected && VoiceDriveState.voiceConsent) {
+        unawaited(sendVerifiedVoiceSample(
+          wav: clip,
+          transcript: heard,
+          cowName: e.cow,
+          litres: e.litres,
+          session: e.session,
+          stillCurrent: current,
+        ));
+      }
     }
   }
 
@@ -4021,7 +4037,7 @@ class _CaptureCard extends StatelessWidget {
     ),
     'capture-recognitionUnavailable' => (
       bi('Voice recognition is not set up yet', 'குரல் அறிதல் இன்னும் அமைக்கப்படவில்லை'),
-      bi('To use voice on iPhone, open Settings → VIMO Voice and turn on "Let Gemini hear my voice". Until then, please use Manual Entry.', 'iPhone-இல் குரலைப் பயன்படுத்த Settings → VIMO குரல் திறந்து "என் குரலை Gemini கேட்கட்டும்" இயக்குங்கள். அதுவரை கையால் பதிவு செய்யுங்கள்.'),
+      bi('To use voice on iPhone, open Settings → VIMO Voice and turn on "VIMO AI for my voice". Until then, please use Manual Entry.', 'iPhone-இல் குரலைப் பயன்படுத்த Settings → VIMO குரல் திறந்து "என் குரலுக்கு VIMO AI" இயக்குங்கள். அதுவரை கையால் பதிவு செய்யுங்கள்.'),
       null,
       CupertinoIcons.info_circle_fill,
     ),

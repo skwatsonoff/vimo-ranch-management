@@ -322,6 +322,8 @@ Deploy needs rules too: `firebase deploy --only hosting,firestore:rules --projec
 
 Done from the owner's prompt `CLAUDE_CODE_PROMPT_VOICE.md`, one commit per phase.
 
+> **2026-12-07 update:** VIMO AI is now milk entries only. The voice report (2), language packs (3), offline engine (4) and non-milk understanding (5) were removed; Gemini (Free Tier, opt-in) hears iPhone voice and VIMO learns from confirmed entries in the owner's Drive. Current state: `docs/VIMO_VOICE_HANDOFF.md`.
+
 | Phase | What changed | Files |
 | --- | --- | --- |
 | 1 Mic permission | The speech plugin cached its first start, so a permission taken back later ("Only this time", auto-revoke, browser) could never be asked again. One helper `ensureMicPermission()` (permission_handler on phones, Permissions API + getUserMedia on the web) runs before every listen, on resume and on a tap after a permission error; error card with Allow microphone / Open Settings / browser steps; speech-service errors told apart; voice notes use it too | `mic_permission*.dart`, `voice_milk.dart`, `interface.dart`, `social.dart`, `vendor_routes.dart`, `main.dart` `ensureRecordingMic`, `ios/Podfile` |

@@ -20089,7 +20089,9 @@ class AppSettingsScreen extends StatelessWidget {
                   label: 'Preferences',
                   onTap: () => push(context, const PreferencesScreen()),
                 ),
-                if (workspaceEnabled('Ranch') && canManageRanch)
+                // Every family member who records milk turns VIMO AI on for
+                // their own voice here.
+                if (workspaceEnabled('Ranch') && canRecordEntries)
                   _ActionRow(
                     icon: CupertinoIcons.waveform,
                     label: bi('VIMO Voice', 'VIMO குரல்'),

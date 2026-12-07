@@ -271,6 +271,31 @@ check('voice samples need their own consent', () => {
   assert.deepEqual(w.post(sample), {ok: true, duplicate: true});
 });
 
+check('VIMO AI learning: labelled voice samples, counted per person, removed with my data', () => {
+  const w = makeWorld();
+  w.post({op: 'consent', text: true, voice: true, gemini: true, geminiVoice: true});
+  const wav = Buffer.alloc(44 + 3200); wav.write('RIFF', 0); wav.write('WAVE', 8);
+  const label = {cowId: 'cow_7', litres: 5, session: 'Morning', heardBy: 'gemini'};
+  const post = (over = {}) => w.post({op: 'sample', eventId: crypto.randomBytes(16).toString('hex'),
+    wav: wav.toString('base64'), transcript: 'லட்சுமி 5 லிட்டர்', label, ...over});
+  assert.equal(post().ok, true);
+  assert.equal(w.post({op: 'example', example: example()}).ok, true);
+  const json = [...w.files.entries()].find(([k, v]) => k.endsWith('.json') && k.includes('/audio-opt-in/'));
+  const saved = JSON.parse(json[1].content);
+  assert.deepEqual(saved.confirmed, {cowId: 'cow_7', litres: 5, session: 'Morning'});
+  assert.equal(saved.heardBy, 'gemini');
+  assert.deepEqual(JSON.parse(JSON.stringify(w.post({op: 'status'}).learned)), {examples: 1, samples: 1});
+  for (const bad of [{litres: 500}, {cowId: 'a/b'}, {session: 'Night'}, {heardBy: 'other'}]) {
+    assert.deepEqual(post({label: {...label, ...bad}}), {error: 'input'});
+  }
+  w.member.role = 'Viewer';
+  assert.deepEqual(post(), {error: 'access'});
+  w.member.role = 'Editor';
+  w.post({op: 'deleteMine'});
+  assert.deepEqual(JSON.parse(JSON.stringify(w.post({op: 'status'}).learned)), {examples: 0, samples: 0});
+  assert.equal(w.geminiCalls, 0);
+});
+
 check('alias learning: two confirmations, conflicts kept apart, manifest checksum', () => {
   const w = makeWorld();
   w.post({op: 'consent', text: true});

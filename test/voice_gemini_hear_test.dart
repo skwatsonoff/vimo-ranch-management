@@ -46,6 +46,42 @@ void main() {
     expect(stt.name, 'gemini-bridge');
   });
 
+  test('one call: the milk reading and the audio are kept (memory only) for that sentence', () async {
+    GeminiSpeechToText.forgetReadings();
+    final reading = {
+      'schema': 'vimo.milk.v2',
+      'intent': 'milk_record',
+      'uncertain': false,
+      'entries': [
+        {'cow': 'லட்சுமி', 'litres': 5},
+      ],
+    };
+    final stt = GeminiSpeechToText(
+      ready: () => true,
+      call: (op, fields) async => {'schema': 'vimo.hear.v1', 'text': 'லட்சுமி 5 லிட்டர்', 'reading': reading},
+    );
+    final audio = wav(16000);
+    expect(await stt.transcribe(audio, locale: 'ta-IN', hints: ['லட்சுமி']), 'லட்சுமி 5 லிட்டர்');
+    final kept = GeminiSpeechToText.readingFor('லட்சுமி  5 லிட்டர்');
+    expect(kept?.reading, reading);
+    expect(kept?.names, ['லட்சுமி']);
+    expect(GeminiSpeechToText.readingFor('லட்சுமி 5 லிட்டர்'), isNull, reason: 'taken once');
+    // The confirmed entry's words may carry VIMO's own corrections.
+    expect(GeminiSpeechToText.clipFor('Lakshmi 5 லிட்டர்', (t) => t.replaceAll('லட்சுமி', 'Lakshmi')), same(audio));
+    expect(GeminiSpeechToText.clipFor('லட்சுமி 5 லிட்டர்', (t) => t), isNull, reason: 'taken once');
+  });
+
+  test('forgetting clears audio and readings', () async {
+    final stt = GeminiSpeechToText(
+      ready: () => true,
+      call: (op, fields) async => {'schema': 'vimo.hear.v1', 'text': 'கண்மணி 3 லிட்டர்'},
+    );
+    await stt.transcribe(wav(8000), locale: 'ta-IN');
+    GeminiSpeechToText.forgetReadings();
+    expect(GeminiSpeechToText.clipFor('கண்மணி 3 லிட்டர்', (t) => t), isNull);
+    expect(GeminiSpeechToText.readingFor('கண்மணி 3 லிட்டர்'), isNull);
+  });
+
   test('empty, off-schema or oversized answers are "not understood"', () async {
     for (final reply in [
       {'schema': 'vimo.hear.v1', 'text': '  '},
