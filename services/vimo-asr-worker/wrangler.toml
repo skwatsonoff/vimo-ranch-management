@@ -1,0 +1,16 @@
+name = "vimo-asr"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+# Workers AI binding (Workers Free plan: daily free allocation, errors after).
+[ai]
+binding = "AI"
+
+[vars]
+FIREBASE_PROJECT = "my-ranch-sync"
+ALLOWED_ORIGINS = "https://my-ranch-sync.web.app,https://my-ranch-sync.firebaseapp.com"
+
+# No request/content logging.
+[observability]
+enabled = false

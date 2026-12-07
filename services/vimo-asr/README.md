@@ -13,7 +13,11 @@ signed-in ranch member. Used by the iPhone web app's capture path
   memory; the temporary download is removed. Any failed check = not started.
 * **Limits:** one transcription at a time, 20 per person per minute.
 
-## Status: code ready, host NOT chosen
+## Status: superseded for now by `services/vimo-asr-worker` (Cloudflare Workers AI, free)
+
+Hugging Face now requires a paid plan for Docker Spaces (checked 2026-12-07), so this runner has no free host. Kept for a future self-hosted option.
+
+### Original note: host NOT chosen
 
 A host must be explicitly approved by the owner and verified as
 **zero-billing** (no card, no paid fallback, no automatic upgrade). Until

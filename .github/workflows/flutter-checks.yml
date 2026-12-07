@@ -27,6 +27,7 @@ jobs:
         run: |
           set -e
           node tools/voice_bridge/bridge_test.cjs
+          node services/vimo-asr-worker/test/worker_test.mjs
           pip install --quiet -r services/vimo-asr/requirements.txt
           (cd services/vimo-asr && python -m pytest -q tests)
           npm install --prefix "$RUNNER_TEMP/pw" --no-save playwright@1.49.1
