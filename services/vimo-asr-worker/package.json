@@ -1,0 +1,6 @@
+{
+  "name": "vimo-asr-worker",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node test/worker_test.mjs" }
+}
