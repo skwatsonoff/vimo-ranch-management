@@ -413,14 +413,6 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   _Pending? _pending;
   final List<VoiceMilkEntry> _entries = [];
 
-  /// Follow-up questions for everything other than milk.
-  late final VoiceDialogue _dialogue = VoiceDialogue(
-    cows: cowNames,
-    tamilName: (n) => nameInLanguage(n, true),
-  );
-
-  /// Other entries saved by voice in this session (shown in the report).
-  final List<VoiceSavedAction> _otherSaved = [];
   final List<_Line> _lines = [];
 
   bool _running = false;
@@ -1334,16 +1326,6 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       );
     }
     _pending = null;
-    if (_dialogue.active) {
-      _dialogue.reset();
-      _line(
-        _LineKind.note,
-        bi(
-          'Not confirmed, so nothing was added',
-          'உறுதி செய்யாததால் சேர்க்கவில்லை',
-        ),
-      );
-    }
     if (_phase != _VoicePhase.sleeping) {
       UiSound.play(UiSoundKind.toggleOff);
       setState(() => _phase = _VoicePhase.sleeping);
@@ -1488,7 +1470,6 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     final aliases = cowNameAliases();
     final command = bestVoiceCommand(heard, cows, aliases: aliases);
     if (pending == null &&
-        !_dialogue.active &&
         (typed || _phase != _VoicePhase.sleeping || command.wake)) {
       final batch = parseMilkBatch(command.text, cows, aliases: aliases);
       if (batch != null) {
@@ -1514,8 +1495,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     });
     if (command.isEmpty && !command.wake) return;
 
-    // Ranch work beyond milk: expenses, feed, a new cow, the doctor,
-    // questions. Milk follow-ups in progress keep priority.
+    // VIMO AI talks about milk entries only.
     final spoken = command.rest.join(' ');
     final full = understandVoice(
       spoken.isEmpty ? command.text : spoken,
@@ -1523,7 +1503,6 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       aliases: aliases,
     );
     final eligibleForSuggestion = pending == null &&
-        !_dialogue.active &&
         (typed || _phase == _VoicePhase.awake || command.wake) &&
         command.hasMilkUnit &&
         !command.sale &&
@@ -1550,7 +1529,6 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       }
     }
     if (typed) {
-      if (_dialogue.active) _dialogue.reset();
       if ((!const {
             'milk_record',
             'edit_last',
@@ -1568,107 +1546,17 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       _process(command, selectedSession: typedSession);
       return;
     }
-    final milkBusy = _pending != null || _phase == _VoicePhase.confirmUndo;
-    final otherWork =
-        !milkBusy && !_dialogue.active && dialogueIntents.contains(full.intent);
-    if (otherWork || _dialogue.active) {
-      VoiceDiagnostics.log('understood_extra', {
-        'intent': full.intent,
-        'slots': full.slots,
-        'dialogue': _dialogue.intent,
-        'asking': _dialogue.asking,
-      });
-    }
-
     if (_phase == _VoicePhase.sleeping) {
       if (!command.wake) return; // Not for VIMO: ordinary talk nearby.
       _line(_LineKind.me, command.text);
-      final hasMore =
-          command.hasEntryData || command.finish || command.cancel || otherWork;
+      final hasMore = command.hasEntryData || command.finish || command.cancel;
       _wake(silent: hasMore);
-      if (otherWork) {
-        _talk(_dialogue.start(full, command.text));
-      } else if (hasMore) {
-        _process(command);
-      }
+      if (hasMore) _process(command);
       return;
     }
     _line(_LineKind.me, command.text);
     _armSleep();
-    if (_dialogue.active) {
-      if (command.finish && !command.hasEntryData) {
-        _dialogue.reset();
-        _finish();
-      } else if (command.cancel && !command.hasEntryData) {
-        _dialogue.reset();
-        _say(
-          const _Say(
-            'சரி, விட்டுட்டேன்.',
-            'Sari, vittuten.',
-            'Okay, dropped it.',
-          ),
-        );
-      } else {
-        _talk(_dialogue.answer(command.text, yes: command.yes, no: command.no));
-      }
-      return;
-    }
-    if (otherWork) {
-      _talk(_dialogue.start(full, command.text));
-      return;
-    }
     _process(command);
-  }
-
-  /// Speaks a dialogue turn and carries out its action.
-  void _talk(DialogueTurn turn) {
-    setState(() => _phase = _VoicePhase.awake);
-    final action = turn.action;
-    final say = turn.say;
-    if (action != null &&
-        (action.kind == 'query' || action.kind == 'history')) {
-      final answer = answerVoiceQuestion(action.data);
-      VoiceDiagnostics.log('answered', {
-        'slots': action.data,
-        'answer': answer.en,
-      });
-      _say(_Say(answer.ta, answer.tanglish, answer.en));
-      _armSleep();
-      return;
-    }
-    if (say != null) _say(_Say(say.ta, say.tanglish, say.en));
-    if (action != null) unawaited(_saveAction(action));
-    _armSleep();
-  }
-
-  Future<void> _saveAction(VoiceAction action) async {
-    try {
-      final saved = await saveVoiceAction(action);
-      VoiceDiagnostics.log('action_saved', {
-        'kind': action.kind,
-        'saved': saved != null,
-        'data': action.data,
-      });
-      if (saved == null || !mounted) return;
-      HapticFeedback.lightImpact();
-      UiSound.play(UiSoundKind.success);
-      setState(() => _otherSaved.add(saved));
-      _line(_LineKind.note, '✓ ${saved.summary}');
-    } catch (error) {
-      VoiceDiagnostics.log('action_error', {
-        'kind': action.kind,
-        'error': '$error',
-      });
-      if (mounted) {
-        _line(
-          _LineKind.note,
-          bi(
-            'Could not save. Please try again.',
-            'சேமிக்க முடியவில்லை. மீண்டும் முயற்சிக்கவும்.',
-          ),
-        );
-      }
-    }
   }
 
   void _process(VoiceCommand c, {String? selectedSession}) {
@@ -3218,37 +3106,6 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
                     (counts[_entries[i].cow] ?? 0) > 1,
                   ),
                 ),
-              if (_otherSaved.isNotEmpty) ...[
-                const SizedBox(height: Space.s8),
-                AppText(
-                  bi('Also saved by voice', 'குரல் மூலம் சேமித்த மற்றவை'),
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: Ink.navy,
-                  ),
-                ),
-                for (final a in _otherSaved)
-                  Padding(
-                    padding: const EdgeInsets.only(top: Space.s4),
-                    child: Row(
-                      children: [
-                        Icon(
-                          CupertinoIcons.checkmark_circle_fill,
-                          size: 16,
-                          color: Ink.greenText,
-                        ),
-                        const SizedBox(width: Space.s8),
-                        Expanded(
-                          child: Text(
-                            '${a.summary} · ${_clock(a.at)}',
-                            style: TextStyle(fontSize: 14, color: Ink.body),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-              ],
               const SizedBox(height: Space.s8),
               Align(
                 alignment: AlignmentDirectional.centerStart,

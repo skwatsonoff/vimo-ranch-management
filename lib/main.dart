@@ -49,7 +49,6 @@ import 'firebase_options.dart';
 import 'web_runtime.dart';
 import 'sync_support.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:speech_to_text/speech_to_text.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'voice_parser.dart';
@@ -64,7 +63,6 @@ import 'voice_capture_platform.dart';
 import 'voice_capture_engine.dart';
 import 'voice_asr_remote.dart';
 import 'milk_gemini.dart';
-import 'voice_dialogue.dart';
 import 'voice_training_core.dart';
 import 'language_pack_store.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -109,11 +107,9 @@ part 'shop_social.dart';
 part 'vendor_walkin_fridge.dart';
 part 'voice_milk.dart';
 part 'milk_entry.dart';
-part 'voice_report_screen.dart';
 part 'voice_learning.dart';
 part 'voice_bridge.dart';
 part 'language_pack_screen.dart';
-part 'voice_actions.dart';
 part 'voice_training_screen.dart';
 
 bool firebaseReady = false;
@@ -20103,12 +20099,6 @@ class AppSettingsScreen extends StatelessWidget {
                     icon: CupertinoIcons.waveform,
                     label: bi('VIMO Voice', 'VIMO குரல்'),
                     onTap: () => push(context, const VoiceBridgeScreen()),
-                  ),
-                if (workspaceEnabled('Ranch') && canManageRanch)
-                  _ActionRow(
-                    icon: CupertinoIcons.waveform,
-                    label: bi('Voice test & report', 'குரல் சோதனை & அறிக்கை'),
-                    onTap: () => push(context, const VoiceReportScreen()),
                   ),
                 if ((workspaceEnabled('Vendor') || workspaceEnabled('Ranch')) &&
                     MarketService.available)
