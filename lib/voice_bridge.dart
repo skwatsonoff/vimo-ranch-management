@@ -205,6 +205,16 @@ class GeminiSpeechToText implements SpeechToTextService {
   @override
   String get name => 'gemini-bridge';
 
+  /// The milk reading Gemini gave in the same call, per transcript, so the
+  /// dialogue never asks Gemini twice about one sentence. Memory only.
+  static final _readings = <String, ({Object? reading, List<String> names})>{};
+
+  /// Takes (and forgets) the reading that came with [transcript].
+  static ({Object? reading, List<String> names})? readingFor(String transcript) =>
+      _readings.remove(transcript.replaceAll(RegExp(r'\s+'), ' ').trim());
+
+  static void forgetReadings() => _readings.clear();
+
   @override
   bool get configured =>
       _ready?.call() ??
@@ -227,15 +237,16 @@ class GeminiSpeechToText implements SpeechToTextService {
     if (call == null) {
       throw const SpeechServiceFailure(CaptureError.recognitionUnavailable);
     }
+    final names = [
+      for (final h in hints.take(40))
+        if (h.trim().isNotEmpty && h.trim().length <= 40) h.trim(),
+    ];
     final Map<String, dynamic> reply;
     try {
       reply = await call('hear', {
         'audio': base64Encode(wav),
         'locale': locale,
-        'hints': [
-          for (final h in hints.take(40))
-            if (h.trim().isNotEmpty && h.trim().length <= 40) h.trim(),
-        ],
+        'hints': names,
         'geminiVoiceOptIn': true,
       });
     } on TimeoutException {
@@ -255,7 +266,10 @@ class GeminiSpeechToText implements SpeechToTextService {
       return null;
     }
     final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
-    return clean.isEmpty ? null : clean;
+    if (clean.isEmpty) return null;
+    if (_readings.length >= 8) _readings.remove(_readings.keys.first);
+    _readings[clean] = (reading: reply['reading'], names: names);
+    return clean;
   }
 }
 

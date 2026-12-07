@@ -136,10 +136,8 @@ void main() {
 
         mic.ready();
         await settle(tester);
-        expect(spoken.last, contains('ஹே விமோ'));
-
-        await hear(tester, 'ஹே விமோ');
-        expect(spoken.last, 'ம்ம்?');
+        // The tap is the wake word: listening for milk straight away.
+        expect(spoken.last, contains('மாடும் லிட்டரும்'));
         await hear(tester, 'கண்மணி அஞ்சு லிட்டர்');
         expect(spoken.last, contains('5 லிட்டர் சேர்த்தேன்'));
         expect(
@@ -157,7 +155,6 @@ void main() {
         await tester.pump();
         mic.ready();
         await settle(tester);
-        await hear(tester, 'ஹே விமோ');
         mic.speak(1);
         await tester.pump();
         mic.emit(
@@ -200,7 +197,47 @@ void main() {
         expect(mic.calls.last, startsWith('start:'));
         mic.ready();
         await settle(tester);
-        expect(spoken.last, 'கேட்கிறேன்.');
+        expect(spoken.last, startsWith('கேட்கிறேன்.'));
+        await close(tester);
+      };
+
+  scenarios['talk that is not a milk entry: stops after three, mic released, resume by tap'] =
+      (tester) async {
+        await open(tester);
+        await tapAction(tester);
+        await tester.pump();
+        mic.ready();
+        await settle(tester);
+        await hear(tester, 'இன்னைக்கு மழை வருமா');
+        await hear(tester, 'சாப்பிட்டியா');
+        expect(find.text('மீண்டும் கேள்'), findsNothing);
+        await hear(tester, 'டிவி போடு');
+        expect(find.textContaining('VIMO AI கேட்பதை நிறுத்தியது'), findsWidgets);
+        expect(mic.calls.last, startsWith('stop:'), reason: 'microphone released');
+        final sent = asr.calls.length;
+        await settle(tester);
+        expect(asr.calls.length, sent, reason: 'nothing more goes to the speech service');
+        await tapAction(tester);
+        await tester.pump();
+        expect(mic.calls.last, startsWith('start:'));
+        mic.ready();
+        await settle(tester);
+        await hear(tester, 'லட்சுமி மூணு லிட்டர்');
+        expect(spoken.last, contains('3 லிட்டர் சேர்த்தேன்'));
+        await close(tester);
+      };
+
+  scenarios['no milk entry for a while: VIMO AI rests and stops the microphone'] =
+      (tester) async {
+        await open(tester);
+        await tapAction(tester);
+        await tester.pump();
+        mic.ready();
+        await settle(tester);
+        await tester.pump(const Duration(seconds: 45));
+        await settle(tester);
+        expect(find.textContaining('VIMO AI ஓய்வில் உள்ளது'), findsWidgets);
+        expect(mic.calls.last, startsWith('stop:'));
         await close(tester);
       };
 

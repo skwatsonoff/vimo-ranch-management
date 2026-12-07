@@ -324,7 +324,9 @@ function wav(seconds = 1, {rate = 16000, channels = 1} = {}) {
   b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(data, 40);
   return b.toString('base64');
 }
-const hearReply = text => JSON.stringify({schema: 'vimo.hear.v1', text});
+const milkReading = (over = {}) => ({schema: 'vimo.milk.v2', intent: 'milk_record', uncertain: false,
+  entries: [{cow: 'லட்சுமி', cowWords: null, litres: 5, litresChoices: [], session: null}], ...over});
+const hearReply = (text, reading = milkReading()) => JSON.stringify({schema: 'vimo.hear.v1', text, reading});
 const hearPost = (w, over = {}) => w.post({op: 'hear', request: undefined, geminiOptIn: undefined,
   geminiVoiceOptIn: true, audio: wav(), locale: 'ta-IN', hints: ['லட்சுமி', 'Kanmani'], ...over});
 
@@ -332,7 +334,12 @@ check('hear: opted-in recorder gets the transcript; audio goes inline, never to 
   const w = makeWorld();
   w.geminiText = hearReply('  லட்சுமி   5 லிட்டர் ');
   const r = hearPost(w);
-  assert.deepEqual(JSON.parse(JSON.stringify(r)), {ok: true, schema: 'vimo.hear.v1', text: 'லட்சுமி 5 லிட்டர்'});
+  const out = JSON.parse(JSON.stringify(r));
+  assert.equal(out.ok, true);
+  assert.equal(out.text, 'லட்சுமி 5 லிட்டர்');
+  assert.equal(out.reading.intent, 'milk_record');
+  assert.equal(out.reading.entries[0].cow, 'லட்சுமி');
+  assert.equal(out.reading.entries[0].litres, 5);
   assert.equal(w.geminiCalls, 1);
   const sent = JSON.parse(w.geminiBodies[0]);
   assert.equal(sent.contents[0].parts[0].inlineData.mimeType, 'audio/wav');
@@ -381,6 +388,25 @@ check('hear: own daily voice quota; 429 never retried; bad replies dropped', () 
     w = makeWorld(); w.geminiText = bad;
     assert.deepEqual(hearPost(w), {error: 'unavailable'});
   }
+});
+
+check('hear: one call gives words and reading; unknown cows or bad readings are dropped, text kept', () => {
+  let w = makeWorld();
+  w.geminiText = hearReply('வணக்கம்', milkReading({intent: 'not_milk', entries: []}));
+  let r = hearPost(w);
+  assert.equal(r.reading.intent, 'not_milk');
+  assert.equal(w.geminiCalls, 1);
+  w = makeWorld();
+  w.geminiText = hearReply('ராணி 5 லிட்டர்', milkReading({entries: [{cow: 'ராணி', litres: 5}]}));
+  r = hearPost(w);
+  assert.equal(r.ok, true);
+  assert.equal(r.text, 'ராணி 5 லிட்டர்');
+  assert.equal(r.reading, null);
+  w = makeWorld();
+  w.geminiText = hearReply('லட்சுமி 500 லிட்டர்', milkReading({entries: [{cow: 'லட்சுமி', litres: 500}]}));
+  assert.equal(hearPost(w).reading, null);
+  const schema = JSON.parse(w.geminiBodies[0]).generationConfig.responseSchema;
+  assert.deepEqual(schema.required, ['schema', 'text', 'reading']);
 });
 
 check('free check is cached for 60 s per key; a new key is checked again', () => {

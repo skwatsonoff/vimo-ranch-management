@@ -51,6 +51,8 @@
   let framesSeen = 0;
   let gated = false;
   const detach = [];      // listeners to remove on release
+  let screenLock = null;  // keeps the screen on while VIMO AI listens
+  let screenWanted = false;
 
   // Speech finding.
   let floor = 0.004;
@@ -91,8 +93,33 @@
     detach.push(() => { try { target.removeEventListener(name, fn); } catch (e) {} });
   }
 
+  // Like a video: while VIMO AI listens the screen stays on, so the phone
+  // does not lock mid-entry. Released with everything else.
+  function holdScreen() {
+    screenWanted = true;
+    try {
+      if (!navigator.wakeLock || typeof navigator.wakeLock.request !== 'function') {
+        emit({ type: 'diag', gen, step: 'screen-on-unsupported' });
+        return;
+      }
+      navigator.wakeLock.request('screen').then((lock) => {
+        if (!screenWanted) { lock.release().catch(() => {}); return; }
+        screenLock = lock;
+        emit({ type: 'diag', gen, step: 'screen-on' });
+      }).catch((e) => emit({ type: 'diag', gen, step: 'screen-on-failed', error: (e && e.name) || 'error' }));
+    } catch (e) { /* the app still works; the phone may lock */ }
+  }
+
+  function letScreenSleep() {
+    screenWanted = false;
+    const lock = screenLock;
+    screenLock = null;
+    try { if (lock) lock.release().catch(() => {}); } catch (e) {}
+  }
+
   // Releases every audio resource. Safe to call many times.
   function release() {
+    letScreenSleep();
     if (watchdog) { clearTimeout(watchdog); watchdog = null; }
     while (detach.length) detach.pop()();
     try { if (node && node.port) node.port.onmessage = null; } catch (e) {}
@@ -342,6 +369,7 @@
     try { context = new Ctx(); } catch (e) { setPhase('error', { code: 'audio-context' }); return Promise.reject(new Error('audio-context')); }
     try { const r = context.resume(); if (r && r.catch) r.catch(() => {}); } catch (e) {}
     try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch (e) {}
+    holdScreen();
     setPhase('starting');
 
     const constraints = { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
@@ -439,7 +467,7 @@
     },
     // Test hook: what is still held (must be all false after stop).
     held() {
-      return JSON.stringify({ stream: !!stream, context: !!context, node: !!node, buffered: speech.length + preroll.length });
+      return JSON.stringify({ stream: !!stream, context: !!context, node: !!node, buffered: speech.length + preroll.length, screen: !!screenLock });
     },
   };
 

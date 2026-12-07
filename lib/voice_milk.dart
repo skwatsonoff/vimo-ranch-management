@@ -921,6 +921,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     controller.hints = voiceHotwords();
     controller.locale = _locale;
     final need = _captureNeed;
+    _offTopic = 0;
     controller.startFromTap();
     VoiceDiagnostics.log('capture_tap', {'need': need});
     setState(() {
@@ -937,15 +938,14 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         unawaited(sub.cancel());
         if (!mounted) return;
         setState(() => _listeningNow = true);
-        if (need == 'start') {
-          _say(const _Say(
-            'தயார். ஹே விமோ சொல்லுங்க.',
-            'Ready. Hey Vimo sollunga.',
-            'Ready. Say Hey Vimo.',
-          ));
-        } else {
-          _say(const _Say('கேட்கிறேன்.', 'Ketkiren.', 'Listening.'));
-        }
+        // The tap is the wake word: no "Hey Vimo" needed (and no Gemini
+        // calls just to listen for it).
+        _wake(silent: true);
+        _say(const _Say(
+          'கேட்கிறேன். மாடும் லிட்டரும் சொல்லுங்க.',
+          'Ketkiren. Maadum litre-um sollunga.',
+          'Listening. Say the cow and the litres.',
+        ));
       } else if (phase != CapturePhase.connecting) {
         unawaited(sub.cancel());
       }
@@ -1297,7 +1297,9 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   void _armSleep([Duration after = const Duration(seconds: 14)]) {
     _sleep?.cancel();
-    _sleep = Timer(after, _goToSleep);
+    // iPhone voice: walking to the next cow takes time, so wait longer,
+    // then stop listening instead of sending every nearby sound to Gemini.
+    _sleep = Timer(_capture != null ? after * 3 : after, _goToSleep);
   }
 
   void _goToSleep() {
@@ -1317,6 +1319,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       );
     }
     _pending = null;
+    if (_capture != null && _running) {
+      _pauseCapture('paused-idle');
+      return;
+    }
     if (_phase != _VoicePhase.sleeping) {
       UiSound.play(UiSoundKind.toggleOff);
       setState(() => _phase = _VoicePhase.sleeping);
@@ -1338,6 +1344,30 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   }
 
   bool _geminiBusy = false;
+
+  /// Sentences in a row that were not about milk (iPhone voice). Each one
+  /// costs a Gemini call, so after three VIMO AI stops listening.
+  int _offTopic = 0;
+  static const _offTopicLimit = 3;
+
+  void _noteOffTopic() {
+    if (_capture == null || !_running) return;
+    _offTopic++;
+    VoiceDiagnostics.log('off_topic', {'count': _offTopic});
+    if (_offTopic >= _offTopicLimit) _pauseCapture('paused-offtopic');
+  }
+
+  /// Stops the microphone so no more sentences go to Gemini; one tap on
+  /// "Resume listening" starts again. Confirmed entries stay.
+  void _pauseCapture(String need) {
+    final controller = _capture?.controller;
+    if (controller == null || !_running) return;
+    VoiceDiagnostics.log('capture_paused', {'why': need});
+    controller.stop(need);
+    _onCaptureStopped(need);
+    _offTopic = 0;
+    UiSound.play(UiSoundKind.toggleOff);
+  }
 
   /// Bumped on interruption, stop and new sessions: a Gemini answer that
   /// arrives for an older one is ignored.
@@ -1381,35 +1411,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       });
       if (!current() || _pending != null) return;
       final reply = validateMilkGeminiReply(result['reply'], request, maxLitres: maxMilkLitres);
-      VoiceDiagnostics.log('gemini_reply', {
-        'valid': reply != null,
-        'intent': reply?.intent,
-        'entries': reply?.entries.length,
-      });
-      if (reply == null || reply.intent != 'milk_record' || reply.entries.length != 1) {
-        // Unclear, not milk, or several cows: VIMO asks instead.
-        if (reply?.intent == 'not_milk') {
-          _notUnderstood(command);
-        } else {
-          _stageMilkSuggestion(command, null, null, selectedSession);
-        }
-        return;
-      }
-      final entry = reply.entries.single;
-      String? cow = entry.cow;
-      if (cow == null && entry.cowWords != null) {
-        // Resolved here, against registered cows only.
-        final local = parseVoiceCommand(entry.cowWords!, cows, aliases: aliases);
-        if (local.cowIsSure) cow = local.cow!.name;
-      }
-      if (cow != null && VoiceDriveState.conflicts.contains(cow.toLowerCase())) cow = null;
-      _stageMilkSuggestion(
-        command,
-        cow,
-        entry.litresChoices.isEmpty ? entry.litres : null,
-        entry.session ?? selectedSession,
-        choices: entry.litresChoices,
-      );
+      _applyGeminiReading(reply, command, cows, selectedSession);
     } catch (error) {
       if (!current() || _pending != null) return;
       VoiceDiagnostics.log('gemini_unavailable', {'error': '$error'.replaceAll('Bad state: ', '')});
@@ -1422,6 +1424,62 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         if (_pending == null) _armSleep();
       }
     }
+  }
+
+  /// Uses Gemini's milk reading (from the text call, or from the same call
+  /// that wrote the words down). Gemini never saves: the owner confirms.
+  void _applyGeminiReading(
+    MilkGeminiReply? reply,
+    VoiceCommand command,
+    List<String> cows,
+    String? selectedSession,
+  ) {
+    final aliases = cowNameAliases();
+    VoiceDiagnostics.log('gemini_reply', {
+      'valid': reply != null,
+      'intent': reply?.intent,
+      'entries': reply?.entries.length,
+    });
+    if (reply == null || reply.intent != 'milk_record' || reply.entries.length != 1) {
+      // Unclear, not milk, or several cows: VIMO asks instead.
+      if (reply?.intent == 'not_milk') {
+        _notUnderstood(command);
+      } else {
+        _stageMilkSuggestion(command, null, null, selectedSession);
+      }
+      return;
+    }
+    _offTopic = 0;
+    final entry = reply.entries.single;
+    String? cow;
+    for (final words in [entry.cow, entry.cowWords]) {
+      if (cow != null || words == null) continue;
+      if (cows.contains(words)) {
+        cow = words;
+        continue;
+      }
+      // Resolved here, against registered cows only.
+      final local = parseVoiceCommand(words, cows, aliases: aliases);
+      if (local.cowIsSure) cow = local.cow!.name;
+    }
+    if (cow != null && VoiceDriveState.conflicts.contains(cow.toLowerCase())) cow = null;
+    _stageMilkSuggestion(
+      command,
+      cow,
+      entry.litresChoices.isEmpty ? entry.litres : null,
+      entry.session ?? selectedSession,
+      choices: entry.litresChoices,
+    );
+  }
+
+  /// The reading Gemini gave with the words of [heard] (iPhone voice).
+  MilkGeminiReply? _heardReading(({Object? reading, List<String> names}) heard) {
+    final names = {for (final n in heard.names) n: n};
+    return validateMilkGeminiReply(
+      heard.reading,
+      MilkGeminiRequest('', names),
+      maxLitres: maxMilkLitres,
+    );
   }
 
   void _stageMilkSuggestion(
@@ -1484,7 +1542,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
           ? null
           : {'cow': _pending!.cow, 'liters': _pending!.litres},
     });
-    if (command.isEmpty && !command.wake) return;
+    if (command.isEmpty && !command.wake) {
+      if (!typed) _noteOffTopic();
+      return;
+    }
 
     // VIMO AI talks about milk entries only.
     final spoken = command.rest.join(' ');
@@ -1505,6 +1566,12 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         command.closeCows.length < 2 &&
         (command.cow == null || command.litres == null) &&
         (full.intent == 'unknown' || full.intent == 'milk_record');
+    // iPhone voice: Gemini already read this sentence while writing it down.
+    final heardReading = typed ? null : GeminiSpeechToText.readingFor(alternatives.first);
+    if (eligibleForSuggestion && heardReading != null && heardReading.reading != null) {
+      _applyGeminiReading(_heardReading(heardReading), command, cows, typedSession);
+      return;
+    }
     if (eligibleForSuggestion) {
       final suggestion = command.cow == null
           ? milkRecognitionModel().suggestCow(command.text)
@@ -1514,7 +1581,12 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         return;
       }
       final bridge = _VoiceBridge.current;
-      if (bridge != null && bridge.gemini && cows.isNotEmpty && command.text.length <= 400) {
+      // Never a second Gemini call for a sentence Gemini already heard.
+      if (bridge != null &&
+          bridge.gemini &&
+          _capture == null &&
+          cows.isNotEmpty &&
+          command.text.length <= 400) {
         unawaited(_readMilkWithGemini(bridge, command, cows, typedSession));
         return;
       }
@@ -1551,6 +1623,12 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   }
 
   void _process(VoiceCommand c, {String? selectedSession}) {
+    // Progress on a milk entry (a bare "yes" with nothing asked is not).
+    if (c.hasEntryData ||
+        c.finish ||
+        ((c.yes || c.no) && (_pending != null || _phase == _VoicePhase.confirmUndo))) {
+      _offTopic = 0;
+    }
     if (c.finish && !c.hasEntryData) {
       _finish();
       return;
@@ -2023,6 +2101,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   }
 
   void _notUnderstood(VoiceCommand c) {
+    _noteOffTopic();
     if (c.yes) {
       _say(
         const _Say(
@@ -2177,6 +2256,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   void _tapOrb() {
     if (_captureNeed != null && _capture != null) {
       if (!_captureNeed!.startsWith(CaptureEngineCodes.prefix) ||
+          _captureNeed!.startsWith('paused-') ||
           const {
             'capture-denied',
             'capture-noFrames',
@@ -3893,6 +3973,20 @@ class _CaptureCard extends StatelessWidget {
           'அந்த நேரத்தில் எதுவும் பதிவாகவோ சேமிக்கப்படவோ இல்லை. நீங்கள் உறுதிசெய்த பதிவுகள் அப்படியே உள்ளன. தயாரானதும் "மீண்டும் கேள்" தட்டுங்கள்.'),
       bi('Resume listening', 'மீண்டும் கேள்'),
       CupertinoIcons.pause_circle_fill,
+    ),
+    'paused-offtopic' => (
+      bi('VIMO AI stopped listening', 'VIMO AI கேட்பதை நிறுத்தியது'),
+      bi('It heard talk that was not a milk entry, so it stopped to save your free Gemini limit. Tap Resume listening and say the cow and litres.',
+          'பால் பதிவு அல்லாத பேச்சு கேட்டதால், உங்கள் இலவச Gemini வரம்பைக் காக்க நிறுத்தியது. "மீண்டும் கேள்" தட்டி மாடும் லிட்டரும் சொல்லுங்கள்.'),
+      bi('Resume listening', 'மீண்டும் கேள்'),
+      CupertinoIcons.pause_circle_fill,
+    ),
+    'paused-idle' => (
+      bi('VIMO AI is resting', 'VIMO AI ஓய்வில் உள்ளது'),
+      bi('No milk entry for a while, so it stopped listening. Entries you confirmed are kept. Tap Resume listening for the next cow.',
+          'சிறிது நேரம் பால் பதிவு இல்லாததால் கேட்பதை நிறுத்தியது. உறுதிசெய்த பதிவுகள் அப்படியே உள்ளன. அடுத்த மாட்டுக்கு "மீண்டும் கேள்" தட்டுங்கள்.'),
+      bi('Resume listening', 'மீண்டும் கேள்'),
+      CupertinoIcons.moon_fill,
     ),
     'tap' => (
       bi('One more tap', 'இன்னும் ஒரு தட்டு'),
