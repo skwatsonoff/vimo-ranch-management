@@ -600,25 +600,74 @@ function freeGeminiKey() {
   return checked;
 }
 
-function checkFreeGeminiKey(key, project) {
+// Every step must pass, or no Gemini call is made. `report` (optional) is
+// told how each step went, for checkGeminiSetup; it never sees the key.
+function checkFreeGeminiKey(key, project, report) {
+  const say = report || (() => {});
   const headers = {
     Authorization: 'Bearer ' + ScriptApp.getOAuthToken(),
     'X-Goog-User-Project': project,
   };
-  const info = fetchJson('https://apikeys.googleapis.com/v2/keys:lookupKey?keyString=' +
-    encodeURIComponent(key), {headers}).data;
+  const lookup = fetchJson('https://apikeys.googleapis.com/v2/keys:lookupKey?keyString=' +
+    encodeURIComponent(key), {headers});
+  const info = lookup.data;
   const parent = info && /^projects\/([0-9]+)\/locations\/global$/.exec(info.parent || '');
+  say(!!(parent && info.name), 'API Keys API found this key (HTTP ' + lookup.status + ')' +
+    (parent && info.name ? '' : '. Enable "API Keys API" in ' + project + ', and check the key was copied whole.'));
   if (!parent || !info.name) return null;
-  const cloud = fetchJson('https://cloudresourcemanager.googleapis.com/v3/projects/' +
-    parent[1], {headers}).data;
+  const owner = fetchJson('https://cloudresourcemanager.googleapis.com/v3/projects/' +
+    parent[1], {headers});
+  const cloud = owner.data;
+  say(!!cloud && cloud.projectId === project, 'The key belongs to GEMINI_PROJECT_ID (HTTP ' + owner.status + ')' +
+    (!cloud ? '. Enable "Cloud Resource Manager API" in ' + project + '.'
+      : cloud.projectId !== project ? '. It belongs to ' + cloud.projectId + ' instead.' : ''));
   if (!cloud || cloud.projectId !== project) return null;
-  const billing = fetchJson('https://cloudbilling.googleapis.com/v1/projects/' +
-    project + '/billingInfo', {headers}).data;
+  const bill = fetchJson('https://cloudbilling.googleapis.com/v1/projects/' +
+    project + '/billingInfo', {headers});
+  const billing = bill.data;
   // Only an explicit "billing disabled, no billing account" passes.
-  if (!billing || billing.billingEnabled !== false || billing.billingAccountName) return null;
-  const model = fetchJson(GEMINI_ENDPOINT + GEMINI_MODEL, {headers: {'x-goog-api-key': key}}).data;
-  if (!model || !(model.supportedGenerationMethods || []).includes('generateContent')) return null;
-  return key;
+  const free = !!billing && billing.billingEnabled === false && !billing.billingAccountName;
+  say(free, 'Billing is off with no billing account (HTTP ' + bill.status + ')' +
+    (!billing ? '. Enable "Cloud Billing API" in ' + project + '.'
+      : free ? '' : '. Billing is linked: Gemini stays off. Use a project with no billing.'));
+  if (!free) return null;
+  const listed = fetchJson(GEMINI_ENDPOINT + GEMINI_MODEL, {headers: {'x-goog-api-key': key}});
+  const model = listed.data;
+  const ready = !!model && (model.supportedGenerationMethods || []).includes('generateContent');
+  say(ready, GEMINI_MODEL + ' is available to this key (HTTP ' + listed.status + ')' +
+    (ready ? '' : '. Enable "Generative Language API" in ' + project + '.'));
+  return ready ? key : null;
+}
+
+// Run from the editor after adding the Gemini script properties. It logs
+// each free check (never the key) and, only when all pass, makes one tiny
+// test call so the key is known to work before the app uses it.
+function checkGeminiSetup() {
+  let good = true;
+  const say = (ok, text) => { good = good && ok; console.log((ok ? 'OK   ' : 'FIX  ') + text); };
+  const key = prop('GEMINI_API_KEY');
+  const project = prop('GEMINI_PROJECT_ID');
+  say(prop('GEMINI_ENABLED') === 'true', 'GEMINI_ENABLED is "true"');
+  say(/^[a-z][a-z0-9-]{4,29}$/.test(project), 'GEMINI_PROJECT_ID looks like a project ID');
+  const kind = key.startsWith('AQ.') ? 'new AQ. key' : key.startsWith('AIza') ? 'older AIza key' : 'unknown kind';
+  say(!!key && key === key.trim() && !/\s/.test(key),
+    'GEMINI_API_KEY is set, ' + kind + ', ' + key.length + ' characters, no spaces');
+  if (good) good = !!checkFreeGeminiKey(key, project, say);
+  if (good) {
+    const test = fetchJson(GEMINI_ENDPOINT + GEMINI_MODEL + ':generateContent', {
+      method: 'post',
+      headers: {'x-goog-api-key': key},
+      contentType: 'application/json',
+      payload: JSON.stringify({
+        contents: [{role: 'user', parts: [{text: 'Reply with the single word OK.'}]}],
+        generationConfig: {temperature: 0, maxOutputTokens: 16},
+      }),
+    });
+    say(test.status === 200, 'One test call to Gemini answered (HTTP ' + test.status + ')' +
+      (test.status === 429 ? '. Free limit reached for now; try again later.' : ''));
+  }
+  console.log(good ? 'READY: free Gemini is set up for VIMO AI.' : 'NOT READY: fix the FIX line above, then run again.');
+  return good;
 }
 
 // Reserves one call under the lock, before calling. False: no room today.

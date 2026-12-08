@@ -135,7 +135,7 @@ function makeWorld() {
       }
       if (url.includes('apikeys.googleapis.com')) return reply({parent: 'projects/123/locations/global', name: 'k'});
       if (url.includes('cloudresourcemanager')) return reply({projectId: 'vimo-free-test'});
-      if (url.includes('cloudbilling')) return reply(w.billing);
+      if (url.includes('cloudbilling')) return w.billing ? reply(w.billing) : reply({}, 403);
       if (url.endsWith(':generateContent')) {
         w.geminiCalls++;
         w.geminiBodies.push(options.payload);
@@ -199,6 +199,29 @@ check('Drive keeps Tamil text and voice bytes exactly', () => {
   assert.equal(JSON.parse(consent[1].content).voice, true);
   w.post({op: 'consent', text: true, voice: false});
   assert.equal(JSON.parse(consent[1].content).voice, false);
+});
+
+check('checkGeminiSetup: logs each free check, never the key; tests only when all pass', () => {
+  let w = makeWorld();
+  assert.equal(w.runtime.checkGeminiSetup(), true);
+  assert.equal(w.geminiCalls, 1);
+  assert.ok(w.logs.at(-1).startsWith('READY'));
+  assert.ok(w.logs.every(l => !l.includes('server-only-key') && !l.includes('script-token')));
+  for (const [label, change, words] of [
+    ['billing on', x => { x.billing = {billingEnabled: true}; }, 'Billing is linked'],
+    ['billing api off', x => { x.billing = null; }, 'Enable "Cloud Billing API"'],
+    ['key with a space', x => { x.props.GEMINI_API_KEY = 'server-only-key '; }, 'no spaces'],
+    ['switch off', x => { x.props.GEMINI_ENABLED = 'yes'; }, 'GEMINI_ENABLED'],
+    ['model gone', x => { x.modelOk = false; }, 'Generative Language API'],
+  ]) {
+    w = makeWorld();
+    change(w);
+    assert.equal(w.runtime.checkGeminiSetup(), false, label);
+    assert.equal(w.geminiCalls, 0, label);
+    assert.ok(w.logs.some(l => l.startsWith('FIX') && l.includes(words)), label + ': ' + w.logs.join(' | '));
+    assert.ok(w.logs.at(-1).startsWith('NOT READY'), label);
+    assert.ok(w.logs.every(l => !l.includes('server-only-key')), label);
+  }
 });
 
 check('old shared access code and missing tokens are refused with zero Gemini calls', () => {
