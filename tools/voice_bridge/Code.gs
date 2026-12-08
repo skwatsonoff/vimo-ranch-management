@@ -78,14 +78,132 @@ function sha256Hex(text) {
     .map(b => ((b + 256) % 256).toString(16).padStart(2, '0')).join('');
 }
 
+// --- Drive, limited to this script's own files ------------------------------
+// DriveApp would need the full Drive scope (every file the owner has). These
+// few calls use the Drive REST API with drive.file instead, so the script can
+// only ever see the "VIMO AI" folder and the files it created itself.
+// (appsscript.json turns on the Drive advanced service only so that Google
+// enables the Drive API for this project; its full-scope methods are unused.)
+
+const DRIVE_FILES = 'https://www.googleapis.com/drive/v3/files';
+const DRIVE_UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
+const FOLDER_MIME = 'application/vnd.google-apps.folder';
+
+function driveCall(url, options) {
+  const reply = UrlFetchApp.fetch(url, Object.assign({}, options || {}, {
+    muteHttpExceptions: true,
+    headers: {Authorization: 'Bearer ' + ScriptApp.getOAuthToken()},
+  }));
+  const status = reply.getResponseCode();
+  if (status < 200 || status >= 300) throw new Error('drive ' + status);
+  return reply.getContentText('UTF-8');
+}
+
+function utf8(text) {
+  return Utilities.newBlob('').setDataFromString(text, 'UTF-8').getBytes();
+}
+
+function quoted(text) {
+  return "'" + String(text).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
+}
+
+function iterate(list) {
+  let i = 0;
+  return {hasNext: () => i < list.length, next: () => list[i++]};
+}
+
+// Children of one folder (never trashed), all pages.
+function driveList(parentId, filter) {
+  const found = [];
+  let page = '';
+  do {
+    const q = quoted(parentId) + ' in parents and trashed = false and ' + filter;
+    const data = JSON.parse(driveCall(DRIVE_FILES + '?q=' + encodeURIComponent(q) +
+      '&fields=' + encodeURIComponent('nextPageToken,files(id,name)') +
+      '&orderBy=createdTime&pageSize=1000' + (page ? '&pageToken=' + encodeURIComponent(page) : '')));
+    for (const f of data.files || []) found.push(f);
+    page = data.nextPageToken || '';
+  } while (page);
+  return found;
+}
+
+function driveCreateFolder(name, parentId) {
+  const meta = {name, mimeType: FOLDER_MIME};
+  if (parentId) meta.parents = [parentId];
+  const made = JSON.parse(driveCall(DRIVE_FILES + '?fields=id', {
+    method: 'post', contentType: 'application/json', payload: JSON.stringify(meta),
+  }));
+  return driveFolder(made.id, name);
+}
+
+function driveUpload(parentId, name, mime, bytes) {
+  const boundary = 'vimo' + Utilities.getUuid().replace(/-/g, '');
+  const head = '--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' +
+    JSON.stringify({name, mimeType: mime, parents: [parentId]}) +
+    '\r\n--' + boundary + '\r\nContent-Type: ' + mime + '\r\n\r\n';
+  const tail = '\r\n--' + boundary + '--\r\n';
+  driveCall(DRIVE_UPLOAD + '?uploadType=multipart&fields=id', {
+    method: 'post',
+    contentType: 'multipart/related; boundary=' + boundary,
+    payload: utf8(head).concat(bytes, utf8(tail)),
+  });
+}
+
+function driveFile(id, name) {
+  return {
+    getName: () => name,
+    getBlob: () => ({getDataAsString: () => driveCall(DRIVE_FILES + '/' + encodeURIComponent(id) + '?alt=media')}),
+    setContent: text => driveCall(DRIVE_UPLOAD + '/' + encodeURIComponent(id) + '?uploadType=media&fields=id', {
+      method: 'patch', contentType: 'application/json', payload: utf8(text),
+    }),
+    setTrashed: () => driveTrash(id),
+  };
+}
+
+function driveTrash(id) {
+  driveCall(DRIVE_FILES + '/' + encodeURIComponent(id) + '?fields=id', {
+    method: 'patch', contentType: 'application/json', payload: JSON.stringify({trashed: true}),
+  });
+}
+
+// The same small surface of DriveApp's Folder that the rest of this file uses.
+function driveFolder(id, name) {
+  const folders = extra => driveList(id, 'mimeType = ' + quoted(FOLDER_MIME) + extra)
+    .map(f => driveFolder(f.id, f.name));
+  const files = extra => driveList(id, 'mimeType != ' + quoted(FOLDER_MIME) + extra)
+    .map(f => driveFile(f.id, f.name));
+  return {
+    getId: () => id,
+    getName: () => name,
+    getFolders: () => iterate(folders('')),
+    getFoldersByName: n => iterate(folders(' and name = ' + quoted(n))),
+    getFiles: () => iterate(files('')),
+    getFilesByName: n => iterate(files(' and name = ' + quoted(n))),
+    createFolder: n => driveCreateFolder(n, id),
+    // A string is saved as UTF-8 text; bytes are saved as they are.
+    createFile: (n, content, mime) =>
+      driveUpload(id, n, mime, typeof content === 'string' ? utf8(content) : content),
+    setTrashed: () => driveTrash(id),
+  };
+}
+
+function vimoRoot() {
+  const id = prop('VIMO_DRIVE_FOLDER_ID');
+  return id ? driveFolder(id, 'VIMO AI') : null;
+}
+
 // --- one-time setup -------------------------------------------------------------
 
 // Run once from the editor. Creates the private folder (only this script
 // and its owner can see it) and remembers its ID.
 function setupVimoFolder() {
-  if (prop('VIMO_DRIVE_FOLDER_ID')) return prop('VIMO_DRIVE_FOLDER_ID');
-  const folder = DriveApp.createFolder('VIMO AI');
+  if (prop('VIMO_DRIVE_FOLDER_ID')) {
+    console.log('VIMO AI folder is already set up.');
+    return prop('VIMO_DRIVE_FOLDER_ID');
+  }
+  const folder = driveCreateFolder('VIMO AI', null);
   properties.setProperty('VIMO_DRIVE_FOLDER_ID', folder.getId());
+  console.log('VIMO AI folder created in your Drive. Do not share it.');
   return folder.getId();
 }
 
@@ -139,9 +257,9 @@ function child(folder, name) {
 }
 
 function ranchFolder(who) {
-  const id = prop('VIMO_DRIVE_FOLDER_ID');
-  if (!id) throw new Error('setup');
-  return child(child(DriveApp.getFolderById(id), 'ranches'), who.ranch);
+  const root = vimoRoot();
+  if (!root) throw new Error('setup');
+  return child(child(root, 'ranches'), who.ranch);
 }
 
 function readJson(folder, name) {
@@ -156,8 +274,7 @@ function readJson(folder, name) {
 
 function writeOnce(folder, name, content, mime) {
   if (folder.getFilesByName(name).hasNext()) return false;
-  if (typeof content === 'string') folder.createFile(name, content, mime || 'application/json');
-  else folder.createFile(content.setName(name));
+  folder.createFile(name, content, mime || 'application/json');
   return true;
 }
 
@@ -323,7 +440,7 @@ function sample(who, folder, body) {
       String.fromCharCode.apply(null, bytes.slice(8, 12).map(b => b & 255)) !== 'WAVE') return {error: 'input'};
   const key = sha256Hex(who.ranch + '/' + who.person + '/' + body.eventId).slice(0, 40);
   const dir = child(child(folder, 'audio-opt-in'), who.person);
-  const created = writeOnce(dir, key + '.wav', Utilities.newBlob(bytes, 'audio/wav'));
+  const created = writeOnce(dir, key + '.wav', bytes, 'audio/wav');
   writeOnce(dir, key + '.json', JSON.stringify({
     schema: 'vimo.sample.v1', eventId: body.eventId, transcript: body.transcript,
     confirmed: label ? {cowId: label.cowId, litres: label.litres, session: label.session} : null,
@@ -384,10 +501,10 @@ function deleteMine(who, folder) {
 // it passes the regression gate (every old alias still resolves the same).
 
 function rebuildAliases() {
-  const id = prop('VIMO_DRIVE_FOLDER_ID');
-  if (!id) return;
+  const root = vimoRoot();
+  if (!root) return;
   const started = Date.now();
-  const ranches = child(DriveApp.getFolderById(id), 'ranches').getFolders();
+  const ranches = child(root, 'ranches').getFolders();
   while (ranches.hasNext() && Date.now() - started < 4 * 60 * 1000) {
     const lock = LockService.getScriptLock();
     if (!lock.tryLock(20000)) return;

@@ -8,6 +8,7 @@
 2. [Code.gs](Code.gs) முழுவதையும் editor-இல் ஒட்டி Save.
 3. **Project Settings → Show “appsscript.json” manifest file in editor** இயக்கி, [appsscript.json](appsscript.json) உள்ளடக்கத்தை ஒட்டி Save.
    இது கேட்கும் அனுமதிகள்: Drive-இல் **இந்த script உருவாக்கிய கோப்புகள் மட்டும்** (`drive.file`), வெளி இணைப்பு, Cloud billing/project-ஐ **படிக்க மட்டும்**.
+   (Google-இன் `DriveApp` முழு Drive அனுமதி கேட்கும்; அதனால் இந்த script Drive REST API-ஐ `drive.file` உடன் பயன்படுத்துகிறது. Manifest-இல் உள்ள **Drive advanced service** Drive API-ஐ இயக்க மட்டுமே.)
 4. **Project Settings → Script properties**:
    - `FIREBASE_PROJECT_ID` = `my-ranch-sync`
    - `FIREBASE_WEB_API_KEY` = VIMO app-இன் பொது Web API key (`lib/firebase_options.dart` → web `apiKey`; இது ரகசியம் அல்ல)
