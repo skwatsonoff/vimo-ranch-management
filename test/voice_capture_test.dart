@@ -219,6 +219,50 @@ void main() {
     expect(asr.calls.length, 1);
   });
 
+  test('a busy or slow moment loses one sentence, not the session', () async {
+    final missed = <CaptureError>[];
+    voice.missed.listen(missed.add);
+    final gen = voice.startFromTap();
+    mic.ready();
+    await pumpEventQueue();
+    mic.speak(gen);
+    asr.calls.single.completeError(
+      const SpeechMissed(CaptureError.recognitionUnavailable),
+    );
+    await pumpEventQueue();
+    expect(missed, [CaptureError.recognitionUnavailable]);
+    expect(voice.phase, CapturePhase.listening);
+    expect(mic.calls.where((c) => c.startsWith('stop')), isEmpty);
+    // The next sentence is heard as usual and resets the count.
+    mic.speak(gen);
+    asr.calls.last.complete('லட்சுமி அஞ்சு லிட்டர்');
+    await pumpEventQueue();
+    expect(heard, ['லட்சுமி அஞ்சு லிட்டர்']);
+    for (var i = 0; i < VoiceCaptureController.missedLimit - 1; i++) {
+      mic.speak(gen);
+      asr.calls.last.completeError(const SpeechMissed(CaptureError.offline));
+      await pumpEventQueue();
+    }
+    expect(voice.phase, CapturePhase.listening);
+  });
+
+  test('three missed sentences in a row stop and say why', () async {
+    final gen = voice.startFromTap();
+    mic.ready();
+    await pumpEventQueue();
+    for (var i = 0; i < VoiceCaptureController.missedLimit; i++) {
+      mic.speak(gen);
+      asr.calls.last.completeError(const SpeechMissed(CaptureError.offline));
+      await pumpEventQueue();
+    }
+    expect(voice.phase, CapturePhase.error);
+    expect(voice.error, CaptureError.offline);
+    expect(mic.calls.last, 'stop:$gen:asr-offline');
+    expect(asr.calls.length, VoiceCaptureController.missedLimit);
+    // Words never reach the diagnostics.
+    expect(logs.where((l) => l['type'] == 'asr_missed').length, 3);
+  });
+
   test('a stuck start times out', () async {
     final v = VoiceCaptureController(
       backend: mic,

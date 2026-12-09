@@ -2,6 +2,17 @@
 <html>
 <head>
   <script>window.flutterfire_web_sdk_version = "12.19.0";</script>
+  <script>
+    // Home Screen app (display-mode alone is unreliable on iOS): see
+    // html.vimo-standalone below.
+    (function () {
+      try {
+        var standalone = window.navigator.standalone === true ||
+          (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+        if (standalone) document.documentElement.classList.add('vimo-standalone');
+      } catch (e) {}
+    })();
+  </script>
   <!-- VIMO's own ear: speech to text in the browser (Tamil on iPhone). -->
   <script src="vimo_mic.js" defer></script>
   <base href="$FLUTTER_BASE_HREF">
@@ -149,6 +160,17 @@
       font-size: 13px;
       margin-top: 7px;
       letter-spacing: .3px;
+    }
+
+    /* iOS 26 Home Screen app opened upright: WebKit starts the page short
+       by the status bar's height (WebKit bug 301108), so the app ended above
+       a dark band and its floating tab bar sat far from the bottom. A root at
+       least screen-tall lets iOS grow the viewport to the full screen within
+       about a second; Flutter re-measures on that resize. min() keeps it from
+       ever being taller than the screen once grown. */
+    html.vimo-standalone {
+      min-height: calc(100% + env(safe-area-inset-top, 0px));
+      min-height: min(100lvh, calc(100% + env(safe-area-inset-top, 0px)));
     }
 
     /* Follow the system appearance from the first frame. */

@@ -331,8 +331,51 @@ class _Say {
 
 enum _VoicePhase { sleeping, awake, askCow, askLitres, confirmAdd, confirmUndo }
 
+/// Every animal of the ranch by name, for "that is a calf" style answers.
+List<RanchAnimalName> ranchAnimalNames() => [
+  for (final a in animals(all: true))
+    if (txt(a, 'name').trim().isNotEmpty)
+      RanchAnimalName(
+        txt(a, 'name').trim(),
+        type: txt(a, 'type'),
+        male: txt(a, 'gender', 'Female') == 'Male',
+        status: txt(a, 'status', 'Active'),
+      ),
+];
+
+/// One of the owner's own milking cows, for examples on screen.
+String exampleCowName() {
+  final cows = cowNames();
+  return cows.isEmpty ? 'Lakshmi' : cows.first;
+}
+
+/// A milking cow whose milking has stopped (Dry).
+bool isDryCow(String name) => animalsBy('cow').any(
+  (a) =>
+      txt(a, 'name').trim().toLowerCase() == name.trim().toLowerCase() &&
+      txt(a, 'milkingStopDate').isNotEmpty,
+);
+
+/// The words Gemini gave as the cow's name in its reading, if any.
+String? cowWordsOfReading(Object? reading) {
+  if (reading is! Map) return null;
+  final entries = reading['entries'];
+  if (entries is! List || entries.isEmpty || entries.first is! Map) return null;
+  final entry = entries.first as Map;
+  for (final key in const ['cowWords', 'cow']) {
+    final value = entry[key];
+    if (value is String && value.trim().isNotEmpty && value.trim().length <= 40) {
+      return value.trim();
+    }
+  }
+  return null;
+}
+
 class _Pending {
   String? cow;
+
+  /// The name was not a milking cow: what it was (calf, bull, sold...).
+  SpokenAnimal? spoken;
   double? litres;
   bool cowSure = false;
   List<String> choices = const [];
@@ -887,6 +930,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       _engineSubs.add(controller.phases.listen((_) {
         if (mounted) setState(() {});
       }));
+      _engineSubs.add(controller.missed.listen((_) => _onMissed()));
     }
     // The Tamil speaking voice is separate: failing to find one leaves
     // text replies and the microphone working.
@@ -1465,12 +1509,21 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       if (local.cowIsSure) cow = local.cow!.name;
     }
     if (cow != null && VoiceDriveState.conflicts.contains(cow.toLowerCase())) cow = null;
+    final spoken = cow != null
+        ? null
+        : checkSpokenAnimal(
+            text: command.text,
+            cowWords: entry.cowWords ?? entry.cow,
+            milkCows: cows,
+            animals: ranchAnimalNames(),
+          );
     _stageMilkSuggestion(
       command,
       cow,
       entry.litresChoices.isEmpty ? entry.litres : null,
       entry.session ?? selectedSession,
       choices: entry.litresChoices,
+      spoken: spoken,
     );
   }
 
@@ -1490,12 +1543,14 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     double? litres,
     String? selectedSession, {
     List<double> choices = const [],
+    SpokenAnimal? spoken,
   }) {
     if (_phase == _VoicePhase.sleeping) _wake(silent: true);
     _line(_LineKind.me, command.text);
     _merge(command, selectedSession);
     final pending = _pending!;
     pending.cow ??= cow;
+    if (pending.cow == null && spoken != null) _applySpoken(pending, spoken);
     pending.litres ??= litres;
     if (pending.litres == null && choices.length > 1) {
       pending.quantities = choices;
@@ -1507,6 +1562,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   void _handle(List<String> alternatives, {String? typedSession}) {
     if (_report || _geminiBusy) return;
+    _heardCowWords = null;
     final pending = _pending;
     // When VIMO asked "Maina or Meena?", only those cows are possible.
     final cows =
@@ -1570,6 +1626,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         (full.intent == 'unknown' || full.intent == 'milk_record');
     // iPhone voice: Gemini already read this sentence while writing it down.
     final heardReading = typed ? null : GeminiSpeechToText.readingFor(alternatives.first);
+    _heardCowWords = cowWordsOfReading(heardReading?.reading);
     if (eligibleForSuggestion && heardReading != null && heardReading.reading != null) {
       _applyGeminiReading(_heardReading(heardReading), command, cows, typedSession);
       return;
@@ -1688,6 +1745,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       case _VoicePhase.askCow:
       case _VoicePhase.askLitres:
         if (!c.hasEntryData) {
+          if (!c.cancel && !c.no && !c.yes && _noteSpokenName(c)) return;
           if ((c.cancel || c.no) && _pending == null) {
             _askUndo();
           } else if ((c.cancel || c.no) && _pending != null) {
@@ -1715,6 +1773,45 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     if (c.finish && c.hasEntryData) _finishAfterSpeech = true;
   }
 
+  /// The name Gemini heard in the sentence being handled (iPhone voice).
+  String? _heardCowWords;
+
+  /// What the spoken name turned out to be, on the pending entry.
+  void _applySpoken(_Pending pending, SpokenAnimal spoken) {
+    pending.spoken = spoken;
+    if (spoken.kind == SpokenAnimalKind.similarCow && spoken.name != null) {
+      pending.cow = spoken.name;
+      pending.cowSure = false;
+      pending.needsConfirmation = true;
+      pending.choices = spoken.choices.length > 1 ? spoken.choices : const [];
+    }
+  }
+
+  /// A sentence with a name but no milk data ("Rani", or a name VIMO does
+  /// not know): says what that name is. False when it is no name at all.
+  bool _noteSpokenName(VoiceCommand c) {
+    final text = c.text.trim();
+    final oneName = text.isNotEmpty &&
+        text.length <= 40 &&
+        !RegExp(r'\d').hasMatch(text) &&
+        text.split(RegExp(r'\s+')).length <= 3;
+    final words = _heardCowWords ??
+        (_phase == _VoicePhase.askCow && oneName ? text : null);
+    final spoken = checkSpokenAnimal(
+      text: text,
+      cowWords: words,
+      milkCows: cowNames(),
+      animals: ranchAnimalNames(),
+    );
+    if (spoken == null) return false;
+    _offTopic = 0;
+    final pending = _pending ??= _Pending();
+    pending.heard.add(c.text);
+    _applySpoken(pending, spoken);
+    _evaluate();
+    return true;
+  }
+
   void _merge(VoiceCommand c, String? selectedSession) {
     final pending = _pending ??= _Pending();
     final cow = c.cow;
@@ -1723,6 +1820,16 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       pending.cowSure = c.cowIsSure;
       pending.needsConfirmation |= _phase == _VoicePhase.askCow;
       pending.choices = c.cowIsClear ? const [] : c.closeCows;
+      pending.spoken = null;
+    } else if (pending.cow == null && pending.spoken == null) {
+      final spoken = checkSpokenAnimal(
+        text: c.text,
+        milkCows: cowNames(),
+        animals: ranchAnimalNames(),
+      );
+      if (spoken != null && spoken.kind != SpokenAnimalKind.similarCow) {
+        pending.spoken = spoken;
+      }
     }
     if (c.quantityOptions.isNotEmpty || c.invalidQuantity) {
       pending.litres = null;
@@ -1787,7 +1894,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
                 maxLength: 400,
                 onChanged: (value) => update(() => input = value),
                 decoration: InputDecoration(
-                  hintText: bi('Kanmani 5 litres', 'கண்மணி அஞ்சு லிட்டர்'),
+                  hintText: bi(
+                    '${exampleCowName()} 5 litres',
+                    '${tamilCowName(exampleCowName())} அஞ்சு லிட்டர்',
+                  ),
                 ),
               ),
               Wrap(
@@ -1917,7 +2027,11 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     }
     final already = _sessionTotal(pending.cow!);
     final big = pending.litres! > 30;
-    if (pending.needsConfirmation || !pending.cowSure || big || already > 0) {
+    if (pending.needsConfirmation ||
+        !pending.cowSure ||
+        big ||
+        already > 0 ||
+        isDryCow(pending.cow!)) {
       _askConfirm();
       return;
     }
@@ -1934,18 +2048,65 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   void _askCow() {
     setState(() => _phase = _VoicePhase.askCow);
-    final litres = _pending?.litres;
-    if (litres == null) {
-      _say(const _Say('எந்த மாடு?', 'Endha maadu?', 'Which cow?'));
-    } else {
-      final n = _litreWord(litres);
-      _say(
-        _Say(
-          '$n லிட்டர். எந்த மாட்டுக்கு?',
-          '$n litre. Endha maatukku?',
-          '$n litres. Which cow?',
-        ),
-      );
+    final pending = _pending;
+    final litres = pending?.litres;
+    final spoken = pending?.spoken;
+    // Said once: asking again is just "Which cow?".
+    pending?.spoken = null;
+    final n = litres == null ? null : _litreWord(litres);
+    final ask = n == null
+        ? const _Say('எந்த மாடு?', 'Endha maadu?', 'Which cow?')
+        : _Say(
+            '$n லிட்டர் எந்த மாட்டுக்கு?',
+            '$n litre endha maatukku?',
+            '$n litres for which cow?',
+          );
+    final why = spoken == null ? null : _whyNoMilk(spoken);
+    _say(
+      why == null
+          ? ask
+          : _Say('${why.ta} ${ask.ta}', '${why.tanglish} ${ask.tanglish}', '${why.en} ${ask.en}'),
+    );
+  }
+
+  /// Why the named animal gets no milk entry, or null to just ask.
+  _Say? _whyNoMilk(SpokenAnimal spoken) {
+    final name = spoken.name ?? '';
+    final ta = _name(name);
+    switch (spoken.kind) {
+      case SpokenAnimalKind.calf:
+        return _Say(
+          '$ta கன்னுக்குட்டி. கன்னுக்குட்டிக்கு இப்போ பால் பதிவு செய்ய முடியாது.',
+          '$name kannukutti. Kannukuttikku ippo paal pathivu panna mudiyaadhu.',
+          '$name is a calf. Milk can\'t be recorded for a calf.',
+        );
+      case SpokenAnimalKind.bull:
+        return _Say(
+          '$ta காளை. காளைக்கு பால் பதிவு இல்ல.',
+          '$name kaalai. Kaalaikku paal pathivu illa.',
+          '$name is a bull. Bulls have no milk entry.',
+        );
+      case SpokenAnimalKind.gone:
+        return spoken.status == 'Sold'
+            ? _Say(
+                '$ta விற்ற மாடு. இப்போ நம்ம மாடுகள்ல இல்ல.',
+                '$name vitha maadu. Ippo namma maadugal-la illa.',
+                '$name was sold and is no longer in your herd.',
+              )
+            : _Say(
+                '$ta இப்போ நம்ம மாடுகள்ல இல்ல.',
+                '$name ippo namma maadugal-la illa.',
+                '$name is no longer in your herd.',
+              );
+      case SpokenAnimalKind.unknown:
+        final heard = spoken.heard ?? '';
+        return _Say(
+          '"$heard"-ன்னு ஒரு மாடு நம்ம லிஸ்ட்ல இல்ல.',
+          '"$heard"-nu oru maadu namma list-la illa.',
+          'There is no cow called "$heard" in your list.',
+        );
+      case SpokenAnimalKind.similarCow:
+        return null;
     }
   }
 
@@ -2006,12 +2167,26 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         ),
       );
     } else {
+      final dry = isDryCow(cow);
+      final ask = !pending.cowSure
+          ? _Say(
+              '${tamilQuestion(_name(cow))}? ${tamilDative(_name(cow))} $n லிட்டர் சேர்க்கவா?',
+              '$cow-aa? $cow-ku $n litre add pannava?',
+              'Did you mean $cow? Add $n litres for $cow?',
+            )
+          : _Say(
+              '${tamilDative(_name(cow))} $n லிட்டர். சேர்க்கவா?',
+              '$cow-ku $n litre. Add pannava?',
+              '$n litres for $cow. Shall I add it?',
+            );
       _say(
-        _Say(
-          '${tamilDative(_name(cow))} $n லிட்டர். சேர்க்கவா?',
-          '$cow-ku $n litre. Add pannava?',
-          '$n litres for $cow. Shall I add it?',
-        ),
+        dry
+            ? _Say(
+                '${_name(cow)} கறவை நின்ற மாடுன்னு பதிவு இருக்கு. இருந்தாலும் ${ask.ta}',
+                '$cow dry-nu pathivu irukku. Irundhaalum ${ask.tanglish}',
+                '$cow is marked dry. ${ask.en}',
+              )
+            : ask,
       );
     }
   }
@@ -2102,23 +2277,41 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _say(const _Say('நீக்கிட்டேன்.', 'Neekkiten.', 'Removed.'));
   }
 
+  /// One of the owner's own cows, for examples ("Lakshmi 5 litres").
+  String get _exampleCow => exampleCowName();
+
   void _notUnderstood(VoiceCommand c) {
     _noteOffTopic();
     if (c.yes) {
       _say(
-        const _Say(
-          'மாடு பெயரும் லிட்டரும் சொல்லுங்க. உதாரணம்: மைனா 5 லிட்டர்.',
-          'Maadu perum litre-um sollunga.',
-          'Say the cow and the litres, like Maina 5 litres.',
+        _Say(
+          'மாடு பெயரும் லிட்டரும் சொல்லுங்க. உதாரணம்: ${_name(_exampleCow)} 5 லிட்டர்.',
+          'Maadu perum litre-um sollunga. Udharanam: $_exampleCow 5 litre.',
+          'Say the cow and the litres, like $_exampleCow 5 litres.',
         ),
       );
       return;
     }
     _say(
+      _Say(
+        'புரியல. மாடு பெயரும் லிட்டரும் சொல்லுங்க, உதாரணம் ${_name(_exampleCow)} 5 லிட்டர்.',
+        'Puriyala. Maadu perum litre-um sollunga, udharanam $_exampleCow 5 litre.',
+        'Sorry, I did not get that. Say the cow and the litres, like $_exampleCow 5 litres.',
+      ),
+    );
+  }
+
+  /// A sentence was heard but Gemini could not write it down this time
+  /// (busy or slow). Still listening: ask again, without counting it as
+  /// talk about something else.
+  void _onMissed() {
+    if (!mounted || !_running || _report) return;
+    VoiceDiagnostics.log('asr_missed_reply', const {});
+    _say(
       const _Say(
-        'புரியல. மாடு பெயரும் லிட்டரும் சொல்லுங்க.',
-        'Puriyala. Maadu perum litre-um sollunga.',
-        'Sorry, I did not get that. Say the cow and the litres.',
+        'சரியா கேட்கல. இன்னொரு தடவை சொல்லுங்க.',
+        'Sariya ketkala. Innoru thadava sollunga.',
+        'I didn\'t catch that. Please say it again.',
       ),
     );
   }
@@ -2854,6 +3047,13 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     );
   }
 
+  /// Milking cows, those not yet recorded in this conversation first.
+  List<String> _cowsToOffer() {
+    final done = {for (final e in _entries) e.cow};
+    final all = cowNames();
+    return [...all.where((c) => !done.contains(c)), ...all.where(done.contains)];
+  }
+
   Widget _milkClarificationChoices() {
     final pending = _pending;
     if (pending == null) return const SizedBox.shrink();
@@ -2875,9 +3075,11 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         ],
       );
     }
-    final cows = _phase == _VoicePhase.askCow
+    final cows = _phase != _VoicePhase.askCow
+        ? const <String>[]
+        : pending.choices.isNotEmpty
         ? pending.choices
-        : const <String>[];
+        : _cowsToOffer();
     final quantities = _phase == _VoicePhase.askLitres
         ? pending.quantities
         : const <double>[];
@@ -2893,9 +3095,11 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
               child: ActionChip(
                 label: Text(_name(cow)),
                 onPressed: () {
+                  // A tap on the name is as sure as it gets.
                   pending.cow = cow;
-                  pending.cowSure = false;
+                  pending.cowSure = true;
                   pending.choices = const [];
+                  pending.spoken = null;
                   _evaluate();
                 },
               ),
@@ -3977,8 +4181,8 @@ class _CaptureCard extends StatelessWidget {
   static (String, String, String?, IconData) _text(String need, bool call) => switch (need) {
     'start' => (
       bi('Voice milk entry', 'குரல் பால் பதிவு'),
-      bi('Tap Start listening and say the cow and litres, e.g. "கண்மணி அஞ்சு லிட்டர்". If the iPhone asks, choose Allow.',
-          'கேட்கத் தொடங்கு தட்டி மாடும் லிட்டரும் சொல்லுங்கள், உ.தா. "கண்மணி அஞ்சு லிட்டர்". iPhone கேட்டால் Allow தேர்வு செய்யுங்கள்.'),
+      bi('Tap Start listening and say the cow and litres, e.g. "${exampleCowName()} 5 litres". If the iPhone asks, choose Allow.',
+          'கேட்கத் தொடங்கு தட்டி மாடும் லிட்டரும் சொல்லுங்கள், உ.தா. "${tamilCowName(exampleCowName())} அஞ்சு லிட்டர்". iPhone கேட்டால் Allow தேர்வு செய்யுங்கள்.'),
       bi('Start listening', 'கேட்கத் தொடங்கு'),
       CupertinoIcons.mic_fill,
     ),

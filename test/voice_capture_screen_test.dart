@@ -79,7 +79,7 @@ void main() {
   Future<void> hear(WidgetTester tester, String words) =>
       hearWith(tester, mic, asr, words);
 
-  Future<void> open(WidgetTester tester) async {
+  Future<void> open(WidgetTester tester, {SpeechToTextService? stt}) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -88,7 +88,7 @@ void main() {
     asr = ScriptedAsr();
     debugVoiceCapture = true;
     debugCaptureBackend = () => mic;
-    debugSpeechToText = asr;
+    debugSpeechToText = stt ?? asr;
     spoken = [];
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('flutter_tts'),
@@ -292,6 +292,71 @@ void main() {
         expect(find.byKey(const ValueKey('capture-action')), findsNothing);
         expect(find.text('கையால் பதிவு'), findsOneWidget);
         expect(mic.calls.where((c) => c.startsWith('start')), isEmpty);
+        await close(tester);
+      };
+
+  scenarios['Gemini path: an unknown name is told, a busy moment asks again'] =
+      (tester) async {
+        // Gemini's replies, one per sentence, through the real hear client.
+        final replies = <Object>[];
+        GeminiSpeechToText.forgetReadings();
+        await open(
+          tester,
+          stt: GeminiSpeechToText(
+            ready: () => true,
+            call: (op, fields) async {
+              final next = replies.removeAt(0);
+              if (next is Exception || next is Error) throw next;
+              return next as Map<String, dynamic>;
+            },
+          ),
+        );
+        Future<void> say(Object reply) async {
+          replies.add(reply);
+          mic.speak(mic.openGeneration ?? 1);
+          await tester.pump();
+          await settle(tester);
+        }
+
+        await tapAction(tester);
+        await tester.pump();
+        mic.ready();
+        await settle(tester);
+
+        // A name that is not in the ranch: say so, then ask which cow.
+        await say({
+          'schema': 'vimo.hear.v1',
+          'text': 'செல்லம் அஞ்சு லிட்டர்',
+          'reading': {
+            'schema': 'vimo.milk.v2',
+            'intent': 'milk_record',
+            'uncertain': true,
+            'entries': [
+              {'cowWords': 'செல்லம்', 'litres': 5},
+            ],
+          },
+        });
+        expect(
+          spoken.last,
+          '"செல்லம்"-ன்னு ஒரு மாடு நம்ம லிஸ்ட்ல இல்ல. 5 லிட்டர் எந்த மாட்டுக்கு?',
+        );
+        expect(find.textContaining('சேர்த்தேன்'), findsNothing);
+
+        // Gemini busy (503) for a moment: one polite "say it again",
+        // still listening, the question still open.
+        await say(StateError('overloaded'));
+        expect(spoken.last, 'சரியா கேட்கல. இன்னொரு தடவை சொல்லுங்க.');
+        expect(mic.calls.last, isNot(startsWith('stop:')));
+
+        // The answer completes the same entry.
+        // (Lakshmi already has 3 L from an earlier scenario: VIMO asks.)
+        await say({'schema': 'vimo.hear.v1', 'text': 'லட்சுமி'});
+        expect(
+          spoken.last,
+          'லட்சுமிக்கு ஏற்கனவே 3 லிட்டர் இருக்கு. இன்னும் 5 லிட்டர் சேர்க்கவா?',
+        );
+        await say({'schema': 'vimo.hear.v1', 'text': 'ஆமா'});
+        expect(spoken.last, contains('5 லிட்டர் சேர்த்தேன்'));
         await close(tester);
       };
 

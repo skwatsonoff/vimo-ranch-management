@@ -23,7 +23,7 @@
   const RATE = 16000;
   const WATCHDOG_MS = 4000;
   const MAX_SPEECH_MS = 14000;
-  const END_SILENCE_MS = 850;
+  const END_SILENCE_MS = 1000;
   const MIN_SPEECH_MS = 280;
   const PREROLL_FRAMES = 6;
 

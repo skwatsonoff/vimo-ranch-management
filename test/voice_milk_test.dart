@@ -232,6 +232,20 @@ void main() {
           }),
         );
       }
+      // Not milking: a calf and a bull.
+      for (final (name, type, gender) in [
+        ('Rani', 'calf', 'Female'),
+        ('Raja', 'cow', 'Male'),
+      ]) {
+        await tester.runAsync(
+          () => Hive.box('animals').add({
+            'type': type,
+            'name': name,
+            'status': 'Active',
+            'gender': gender,
+          }),
+        );
+      }
       final speech = sharedSpeech..listens = 0;
       SpeechToTextPlatform.instance = speech;
       MicPermission.backend = FakeMicBackend(statuses: [MicAccess.granted]);
@@ -287,7 +301,7 @@ void main() {
 
       // A name that only sounds close is confirmed first.
       await say('mena 3 litre');
-      expect(spoken.last, 'மீனாவுக்கு 3 லிட்டர். சேர்க்கவா?');
+      expect(spoken.last, 'மீனாவா? மீனாவுக்கு 3 லிட்டர் சேர்க்கவா?');
       await say('ஆமா');
       expect(spoken.last, 'மீனாவுக்கு 3 லிட்டர் சேர்த்தேன்.');
 
@@ -299,7 +313,18 @@ void main() {
 
       // A missing cow is asked for.
       await say('4 லிட்டர்');
-      expect(spoken.last, '4 லிட்டர். எந்த மாட்டுக்கு?');
+      expect(spoken.last, '4 லிட்டர் எந்த மாட்டுக்கு?');
+      await say('வேண்டாம்');
+      expect(spoken.last, contains('விட்டுட்டேன்'));
+
+      // A calf or a bull: VIMO says why there is no milk for it.
+      await say('ராணி 3 லிட்டர்');
+      expect(spoken.last, contains('கன்னுக்குட்டி'));
+      expect(spoken.last, endsWith('3 லிட்டர் எந்த மாட்டுக்கு?'));
+      await say('வேண்டாம்');
+      expect(spoken.last, contains('விட்டுட்டேன்'));
+      await say('ராஜா 2 லிட்டர்');
+      expect(spoken.last, contains('காளை'));
       await say('வேண்டாம்');
       expect(spoken.last, contains('விட்டுட்டேன்'));
 

@@ -33,6 +33,7 @@ function makeWorld() {
     geminiBodies: [],
     files: new Map(), // path -> {content, trashed}
     cache: {},
+    cacheSeconds: {},
     logs: [],
   };
   const reply = (data, status = 200) => ({getResponseCode: () => status, getContentText: () => JSON.stringify(data)});
@@ -102,7 +103,7 @@ function makeWorld() {
     })},
     CacheService: {getScriptCache: () => ({
       get: k => (w.cache[k] === undefined ? null : w.cache[k]),
-      put: (k, v) => { w.cache[k] = v; },
+      put: (k, v, seconds) => { w.cache[k] = v; w.cacheSeconds[k] = seconds; },
     })},
     ScriptApp: {getOAuthToken: () => 'script-token'},
     LockService: {getScriptLock: () => ({tryLock: () => true, releaseLock: () => {}})},
@@ -222,6 +223,24 @@ check('checkGeminiSetup: logs each free check, never the key; tests only when al
     assert.ok(w.logs.at(-1).startsWith('NOT READY'), label);
     assert.ok(w.logs.every(l => !l.includes('server-only-key')), label);
   }
+});
+
+check('sign-in is checked once per 5 minutes per token; the token is never a cache key', () => {
+  const w = makeWorld();
+  w.post({op: 'status'});
+  const lookups = () => w.calls.filter(u => u.includes('identitytoolkit') || u.includes('firestore.googleapis.com')).length;
+  assert.equal(lookups(), 2);
+  w.post({op: 'status'});
+  w.post({op: 'status'});
+  assert.equal(lookups(), 2);
+  assert.ok(Object.keys(w.cache).every(k => !k.includes('good-token')));
+  assert.ok(Object.values(w.cache).every(v => !String(v).includes('good-token')));
+  // Another ranch or another token is checked on its own.
+  w.post({op: 'status', ranchId: 'ranch_2'});
+  assert.equal(lookups(), 4);
+  assert.ok(w.calls.some(u => u.includes('/documents/ranches/ranch_2/members/')));
+  assert.deepEqual(w.post({op: 'status', idToken: 'other-token'.padEnd(120, 'y')}), {error: 'access'});
+  assert.equal(lookups(), 6);
 });
 
 check('old shared access code and missing tokens are refused with zero Gemini calls', () => {
@@ -365,8 +384,10 @@ check('VIMO AI learning: labelled voice samples, counted per person, removed wit
     assert.deepEqual(post({label: {...label, ...bad}}), {error: 'input'});
   }
   w.member.role = 'Viewer';
+  w.cache = {}; // the 5-minute sign-in cache has run out
   assert.deepEqual(post(), {error: 'access'});
   w.member.role = 'Editor';
+  w.cache = {};
   w.post({op: 'deleteMine'});
   assert.deepEqual(JSON.parse(JSON.stringify(w.post({op: 'status'}).learned)), {examples: 0, samples: 0});
   assert.equal(w.geminiCalls, 0);
@@ -484,6 +505,12 @@ check('hear: own daily voice quota; 429 never retried; bad replies dropped', () 
   w = makeWorld(); w.geminiStatus = 429;
   assert.deepEqual(hearPost(w), {error: 'quota'});
   assert.equal(w.geminiCalls, 1);
+  for (const status of [500, 503]) {
+    w = makeWorld(); w.geminiStatus = status;
+    assert.deepEqual(hearPost(w), {error: 'overloaded'}, 'busy Free Tier ' + status);
+    assert.deepEqual(w.post(), {error: 'overloaded'}, 'text call, busy ' + status);
+    assert.equal(w.geminiCalls, 2, 'never retried');
+  }
   for (const bad of ['not json', JSON.stringify({schema: 'other', text: 'x'}), hearReply('x'.repeat(401)),
     JSON.stringify({schema: 'vimo.hear.v1', text: 5})]) {
     w = makeWorld(); w.geminiText = bad;
@@ -510,11 +537,12 @@ check('hear: one call gives words and reading; unknown cows or bad readings are 
   assert.deepEqual(schema.required, ['schema', 'text', 'reading']);
 });
 
-check('free check is cached for 60 s per key; a new key is checked again', () => {
+check('free check is cached for 5 minutes per key; a new key is checked again', () => {
   const w = makeWorld();
   w.geminiText = hearReply('ஒன்று');
   hearPost(w); hearPost(w);
   assert.equal(w.calls.filter(u => u.includes('cloudbilling')).length, 1);
+  assert.equal(w.cacheSeconds.VIMO_GEMINI_FREE, 300);
   w.props.GEMINI_API_KEY = 'another-key';
   hearPost(w);
   assert.equal(w.calls.filter(u => u.includes('cloudbilling')).length, 2);

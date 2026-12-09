@@ -109,6 +109,7 @@ class _VoiceBridge {
   Future<Map<String, dynamic>> call(
     String op, [
     Map<String, Object?> fields = const {},
+    Duration timeout = const Duration(seconds: 18),
   ]) async {
     final ranch = ranchId();
     final uid = signedInUid;
@@ -127,7 +128,7 @@ class _VoiceBridge {
             'ranchId': ranch,
           }),
         )
-        .timeout(const Duration(seconds: 18));
+        .timeout(timeout);
     if (result.statusCode != 200) throw StateError('unavailable');
     final payload = asMap(jsonDecode(utf8.decode(result.bodyBytes)));
     // A different person or ranch since the call started: drop the answer.
@@ -214,6 +215,11 @@ class GeminiSpeechToText implements SpeechToTextService {
   @override
   String get name => 'gemini-bridge';
 
+  /// A sentence that takes longer than this is asked again instead of
+  /// keeping the owner waiting (a busy Free Tier answers 503 only after
+  /// about 20 s).
+  static const hearTimeout = Duration(seconds: 14);
+
   /// The milk reading Gemini gave in the same call, per transcript, so the
   /// dialogue never asks Gemini twice about one sentence. Memory only.
   static final _readings = <String, ({Object? reading, List<String> names})>{};
@@ -261,7 +267,12 @@ class GeminiSpeechToText implements SpeechToTextService {
     }
     // At most 15 s of 16 kHz mono 16-bit audio.
     if (wav.length < 44 || wav.length > 44 + 16000 * 2 * 15) return null;
-    final call = _call ?? _VoiceBridge.current?.call;
+    final bridge = _VoiceBridge.current;
+    final call = _call ??
+        (bridge == null
+            ? null
+            : (String op, Map<String, Object?> fields) =>
+                bridge.call(op, fields, hearTimeout));
     if (call == null) {
       throw const SpeechServiceFailure(CaptureError.recognitionUnavailable);
     }
@@ -278,15 +289,24 @@ class GeminiSpeechToText implements SpeechToTextService {
         'geminiVoiceOptIn': true,
       });
     } on TimeoutException {
-      throw const SpeechServiceFailure(CaptureError.offline);
+      // Slow this once: ask again, keep listening.
+      throw const SpeechMissed(CaptureError.offline);
     } catch (error) {
       final code = '$error'.replaceAll('Bad state: ', '');
-      if (code == 'quota' || code == 'busy') {
+      if (code == 'quota') {
         throw const SpeechServiceFailure(CaptureError.quota);
       }
-      if (code.contains('ClientException') || code.contains('SocketException')) {
-        throw const SpeechServiceFailure(CaptureError.offline);
+      // Gemini or the bridge busy for a moment, or a dropped connection:
+      // this sentence is missed, the conversation goes on.
+      if (code == 'busy' || code == 'overloaded' || code == 'unavailable') {
+        throw const SpeechMissed(CaptureError.recognitionUnavailable);
       }
+      if (code.contains('ClientException') ||
+          code.contains('SocketException') ||
+          code.contains('XMLHttpRequest')) {
+        throw const SpeechMissed(CaptureError.offline);
+      }
+      // Not set up, not allowed or not free: say so and stop.
       throw const SpeechServiceFailure(CaptureError.recognitionUnavailable);
     }
     final text = reply['text'];

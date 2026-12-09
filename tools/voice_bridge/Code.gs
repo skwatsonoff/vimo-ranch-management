@@ -53,6 +53,9 @@ const SCHEMA_REQUEST = 'vimo.milk.req.v2';
 const SCHEMA_REPLY = 'vimo.milk.v2';
 const SCHEMA_EXAMPLE = 'vimo.example.v1';
 const MAX_LITRES = 99;
+// How long a checked sign-in, and a passed free-tier check, are reused.
+const AUTH_CACHE_SECONDS = 300;
+const FREE_CHECK_SECONDS = 300;
 
 function response(body) {
   return ContentService.createTextOutput(JSON.stringify(body))
@@ -218,6 +221,23 @@ function authenticate(body) {
   const project = prop('FIREBASE_PROJECT_ID');
   if (idToken.length < 100 || idToken.length > 4096 || !/^[a-z0-9_-]{1,80}$/.test(ranchId) ||
       !apiKey || !/^[a-z][a-z0-9-]{4,29}$/.test(project)) return null;
+  // The same token for the same ranch was checked in the last 5 minutes:
+  // reuse that answer, so each voice sentence skips two lookups. Only a
+  // hash of the token is the key; the token itself is never stored.
+  const cache = typeof CacheService === 'undefined' ? null : CacheService.getScriptCache();
+  const cacheKey = 'VIMO_AUTH_' + sha256Hex(project + '|' + ranchId + '|' + idToken).slice(0, 40);
+  if (cache) {
+    try {
+      const hit = JSON.parse(cache.get(cacheKey) || 'null');
+      if (hit && hit.ranchId === ranchId && typeof hit.uid === 'string') return hit;
+    } catch (_) {}
+  }
+  const who = checkMember(idToken, ranchId, apiKey, project);
+  if (who && cache) cache.put(cacheKey, JSON.stringify(who), AUTH_CACHE_SECONDS);
+  return who;
+}
+
+function checkMember(idToken, ranchId, apiKey, project) {
   const lookup = fetchJson('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' +
     encodeURIComponent(apiKey), {
     method: 'post',
@@ -590,13 +610,13 @@ function freeGeminiKey() {
   const key = prop('GEMINI_API_KEY');
   const project = prop('GEMINI_PROJECT_ID');
   if (!key || !/^[a-z][a-z0-9-]{4,29}$/.test(project)) return null;
-  // A full check passed in the last 60 s for this exact key and project:
-  // reuse it, so a run of voice sentences is not slowed by four lookups.
+  // A full check passed in the last 5 minutes for this exact key and
+  // project: reuse it, so voice sentences are not slowed by four lookups.
   const cache = typeof CacheService === 'undefined' ? null : CacheService.getScriptCache();
   const stamp = sha256Hex(project + '/' + key + '/' + GEMINI_MODEL).slice(0, 32);
   if (cache && cache.get('VIMO_GEMINI_FREE') === stamp) return key;
   const checked = checkFreeGeminiKey(key, project);
-  if (checked && cache) cache.put('VIMO_GEMINI_FREE', stamp, 60);
+  if (checked && cache) cache.put('VIMO_GEMINI_FREE', stamp, FREE_CHECK_SECONDS);
   return checked;
 }
 
@@ -786,8 +806,10 @@ function parseMilk(who, body) {
       },
     }),
   });
-  // A 429 or outage never retries (and never into a paid mode).
+  // A 429 or outage never retries (and never into a paid mode). A busy
+  // Free Tier (5xx) is told apart, so the app asks the owner to say it again.
   if (reply.status === 429) return {error: 'quota'};
+  if (reply.status >= 500) return {error: 'overloaded'};
   const parts = reply.data && reply.data.candidates && reply.data.candidates[0] &&
     reply.data.candidates[0].content && reply.data.candidates[0].content.parts;
   const part = parts && parts.find(item => !item.thought && item.text);
@@ -875,8 +897,10 @@ function hear(who, body) {
       },
     }),
   });
-  // A 429 or outage never retries (and never into a paid mode).
+  // A 429 or outage never retries (and never into a paid mode). A busy
+  // Free Tier (5xx) is told apart, so the app asks the owner to say it again.
   if (reply.status === 429) return {error: 'quota'};
+  if (reply.status >= 500) return {error: 'overloaded'};
   const parts = reply.data && reply.data.candidates && reply.data.candidates[0] &&
     reply.data.candidates[0].content && reply.data.candidates[0].content.parts;
   const part = parts && parts.find(item => !item.thought && item.text);

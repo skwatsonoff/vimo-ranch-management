@@ -215,6 +215,16 @@ class SpeechServiceFailure implements Exception {
   String toString() => 'SpeechServiceFailure(${error.name})';
 }
 
+/// One sentence could not be written down this time (the service was busy,
+/// slow or briefly unreachable). The microphone stays open: VIMO asks the
+/// owner to say it again. Several in a row stop the session as [error].
+class SpeechMissed implements Exception {
+  final CaptureError error;
+  const SpeechMissed(this.error);
+  @override
+  String toString() => 'SpeechMissed(${error.name})';
+}
+
 /// No speech-to-text service is set up: say so instead of pretending.
 class UnavailableSpeechToText implements SpeechToTextService {
   const UnavailableSpeechToText();
@@ -262,6 +272,13 @@ class VoiceCaptureController {
   final _phases = StreamController<CapturePhase>.broadcast();
   final _transcripts = StreamController<String>.broadcast();
   final _levels = StreamController<double>.broadcast();
+  final _missed = StreamController<CaptureError>.broadcast();
+
+  /// Sentences in a row that could not be written down.
+  int _missedInRow = 0;
+
+  /// After this many misses in a row the session stops and says why.
+  static const missedLimit = 3;
 
   int _generation = 0;
   CapturePhase _phase = CapturePhase.idle;
@@ -291,6 +308,9 @@ class VoiceCaptureController {
   /// Each sentence written down, for the current generation only.
   Stream<String> get transcripts => _transcripts.stream;
   Stream<double> get levels => _levels.stream;
+
+  /// A sentence was heard but could not be written down; still listening.
+  Stream<CaptureError> get missed => _missed.stream;
 
   /// Whether [generation] is still the live session.
   bool isCurrent(int generation) =>
@@ -343,6 +363,7 @@ class VoiceCaptureController {
     }
     final generation = ++_generation;
     _interruption = null;
+    _missedInRow = 0;
     _tapAt = _clock();
     _set(CapturePhase.connecting);
     // Synchronous: the platform opens the microphone inside this gesture.
@@ -442,10 +463,30 @@ class VoiceCaptureController {
         'seconds': speech.seconds,
         'empty': text == null || text.trim().isEmpty,
       });
+      _missedInRow = 0;
       if (_phase == CapturePhase.processing && _inFlight <= 1) {
         _set(CapturePhase.listening);
       }
       if (text != null && text.trim().isNotEmpty) _transcripts.add(text.trim());
+    } on SpeechMissed catch (miss) {
+      if (!isCurrent(generation)) return;
+      _missedInRow++;
+      _log('asr_missed', {
+        'error': miss.error.name,
+        'inRow': _missedInRow,
+        'ms': _clock().difference(started).inMilliseconds,
+      });
+      if (_missedInRow >= missedLimit) {
+        _missedInRow = 0;
+        backend.stop(generation, 'asr-${miss.error.name}');
+        _generation++;
+        _set(CapturePhase.error, error: miss.error);
+        return;
+      }
+      if (_phase == CapturePhase.processing && _inFlight <= 1) {
+        _set(CapturePhase.listening);
+      }
+      _missed.add(miss.error);
     } on SpeechServiceFailure catch (failure) {
       if (!isCurrent(generation)) return;
       backend.stop(generation, 'asr-${failure.error.name}');
@@ -521,6 +562,7 @@ class VoiceCaptureController {
     await _phases.close();
     await _transcripts.close();
     await _levels.close();
+    await _missed.close();
   }
 }
 
