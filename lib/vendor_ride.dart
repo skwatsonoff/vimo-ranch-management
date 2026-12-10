@@ -3010,6 +3010,8 @@ class _VendorCustomizeScreenState extends State<VendorCustomizeScreen> {
           ),
           ReorderableListView.builder(
             shrinkWrap: true,
+            // Nested: the outer list already clears the tab bar.
+            padding: EdgeInsets.zero,
             physics: const NeverScrollableScrollPhysics(),
             buildDefaultDragHandles: false,
             itemCount: _people.length,

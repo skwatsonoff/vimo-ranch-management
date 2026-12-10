@@ -190,6 +190,11 @@ List<String> voiceHotwords({int limit = 120}) {
     words.addAll(extra);
   }
   words.addAll(learnedVoiceWords());
+  // Last: the ranch's other animals (calves, bulls, sold cows), so their
+  // names are written as they are and VIMO can say why no milk.
+  for (final a in ranchAnimalNames()) {
+    words.add(a.name);
+  }
   return words.where((w) => w.trim().isNotEmpty).take(limit).toList();
 }
 

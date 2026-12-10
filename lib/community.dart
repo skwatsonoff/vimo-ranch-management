@@ -500,6 +500,8 @@ class PublicRanchView extends StatelessWidget {
             if (grid) {
               return GridView.builder(
                 shrinkWrap: true,
+                // Nested: the outer list already clears the tab bar.
+                padding: EdgeInsets.zero,
                 physics: const NeverScrollableScrollPhysics(),
                 gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: 2,

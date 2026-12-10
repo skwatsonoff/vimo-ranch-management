@@ -53,6 +53,9 @@ const SCHEMA_REQUEST = 'vimo.milk.req.v2';
 const SCHEMA_REPLY = 'vimo.milk.v2';
 const SCHEMA_EXAMPLE = 'vimo.example.v1';
 const MAX_LITRES = 99;
+// How long a checked sign-in, and a passed free-tier check, are reused.
+const AUTH_CACHE_SECONDS = 300;
+const FREE_CHECK_SECONDS = 300;
 
 function response(body) {
   return ContentService.createTextOutput(JSON.stringify(body))
@@ -78,14 +81,132 @@ function sha256Hex(text) {
     .map(b => ((b + 256) % 256).toString(16).padStart(2, '0')).join('');
 }
 
+// --- Drive, limited to this script's own files ------------------------------
+// DriveApp would need the full Drive scope (every file the owner has). These
+// few calls use the Drive REST API with drive.file instead, so the script can
+// only ever see the "VIMO AI" folder and the files it created itself.
+// (appsscript.json turns on the Drive advanced service only so that Google
+// enables the Drive API for this project; its full-scope methods are unused.)
+
+const DRIVE_FILES = 'https://www.googleapis.com/drive/v3/files';
+const DRIVE_UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
+const FOLDER_MIME = 'application/vnd.google-apps.folder';
+
+function driveCall(url, options) {
+  const reply = UrlFetchApp.fetch(url, Object.assign({}, options || {}, {
+    muteHttpExceptions: true,
+    headers: {Authorization: 'Bearer ' + ScriptApp.getOAuthToken()},
+  }));
+  const status = reply.getResponseCode();
+  if (status < 200 || status >= 300) throw new Error('drive ' + status);
+  return reply.getContentText('UTF-8');
+}
+
+function utf8(text) {
+  return Utilities.newBlob('').setDataFromString(text, 'UTF-8').getBytes();
+}
+
+function quoted(text) {
+  return "'" + String(text).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
+}
+
+function iterate(list) {
+  let i = 0;
+  return {hasNext: () => i < list.length, next: () => list[i++]};
+}
+
+// Children of one folder (never trashed), all pages.
+function driveList(parentId, filter) {
+  const found = [];
+  let page = '';
+  do {
+    const q = quoted(parentId) + ' in parents and trashed = false and ' + filter;
+    const data = JSON.parse(driveCall(DRIVE_FILES + '?q=' + encodeURIComponent(q) +
+      '&fields=' + encodeURIComponent('nextPageToken,files(id,name)') +
+      '&orderBy=createdTime&pageSize=1000' + (page ? '&pageToken=' + encodeURIComponent(page) : '')));
+    for (const f of data.files || []) found.push(f);
+    page = data.nextPageToken || '';
+  } while (page);
+  return found;
+}
+
+function driveCreateFolder(name, parentId) {
+  const meta = {name, mimeType: FOLDER_MIME};
+  if (parentId) meta.parents = [parentId];
+  const made = JSON.parse(driveCall(DRIVE_FILES + '?fields=id', {
+    method: 'post', contentType: 'application/json', payload: JSON.stringify(meta),
+  }));
+  return driveFolder(made.id, name);
+}
+
+function driveUpload(parentId, name, mime, bytes) {
+  const boundary = 'vimo' + Utilities.getUuid().replace(/-/g, '');
+  const head = '--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' +
+    JSON.stringify({name, mimeType: mime, parents: [parentId]}) +
+    '\r\n--' + boundary + '\r\nContent-Type: ' + mime + '\r\n\r\n';
+  const tail = '\r\n--' + boundary + '--\r\n';
+  driveCall(DRIVE_UPLOAD + '?uploadType=multipart&fields=id', {
+    method: 'post',
+    contentType: 'multipart/related; boundary=' + boundary,
+    payload: utf8(head).concat(bytes, utf8(tail)),
+  });
+}
+
+function driveFile(id, name) {
+  return {
+    getName: () => name,
+    getBlob: () => ({getDataAsString: () => driveCall(DRIVE_FILES + '/' + encodeURIComponent(id) + '?alt=media')}),
+    setContent: text => driveCall(DRIVE_UPLOAD + '/' + encodeURIComponent(id) + '?uploadType=media&fields=id', {
+      method: 'patch', contentType: 'application/json', payload: utf8(text),
+    }),
+    setTrashed: () => driveTrash(id),
+  };
+}
+
+function driveTrash(id) {
+  driveCall(DRIVE_FILES + '/' + encodeURIComponent(id) + '?fields=id', {
+    method: 'patch', contentType: 'application/json', payload: JSON.stringify({trashed: true}),
+  });
+}
+
+// The same small surface of DriveApp's Folder that the rest of this file uses.
+function driveFolder(id, name) {
+  const folders = extra => driveList(id, 'mimeType = ' + quoted(FOLDER_MIME) + extra)
+    .map(f => driveFolder(f.id, f.name));
+  const files = extra => driveList(id, 'mimeType != ' + quoted(FOLDER_MIME) + extra)
+    .map(f => driveFile(f.id, f.name));
+  return {
+    getId: () => id,
+    getName: () => name,
+    getFolders: () => iterate(folders('')),
+    getFoldersByName: n => iterate(folders(' and name = ' + quoted(n))),
+    getFiles: () => iterate(files('')),
+    getFilesByName: n => iterate(files(' and name = ' + quoted(n))),
+    createFolder: n => driveCreateFolder(n, id),
+    // A string is saved as UTF-8 text; bytes are saved as they are.
+    createFile: (n, content, mime) =>
+      driveUpload(id, n, mime, typeof content === 'string' ? utf8(content) : content),
+    setTrashed: () => driveTrash(id),
+  };
+}
+
+function vimoRoot() {
+  const id = prop('VIMO_DRIVE_FOLDER_ID');
+  return id ? driveFolder(id, 'VIMO AI') : null;
+}
+
 // --- one-time setup -------------------------------------------------------------
 
 // Run once from the editor. Creates the private folder (only this script
 // and its owner can see it) and remembers its ID.
 function setupVimoFolder() {
-  if (prop('VIMO_DRIVE_FOLDER_ID')) return prop('VIMO_DRIVE_FOLDER_ID');
-  const folder = DriveApp.createFolder('VIMO AI');
+  if (prop('VIMO_DRIVE_FOLDER_ID')) {
+    console.log('VIMO AI folder is already set up.');
+    return prop('VIMO_DRIVE_FOLDER_ID');
+  }
+  const folder = driveCreateFolder('VIMO AI', null);
   properties.setProperty('VIMO_DRIVE_FOLDER_ID', folder.getId());
+  console.log('VIMO AI folder created in your Drive. Do not share it.');
   return folder.getId();
 }
 
@@ -100,6 +221,23 @@ function authenticate(body) {
   const project = prop('FIREBASE_PROJECT_ID');
   if (idToken.length < 100 || idToken.length > 4096 || !/^[a-z0-9_-]{1,80}$/.test(ranchId) ||
       !apiKey || !/^[a-z][a-z0-9-]{4,29}$/.test(project)) return null;
+  // The same token for the same ranch was checked in the last 5 minutes:
+  // reuse that answer, so each voice sentence skips two lookups. Only a
+  // hash of the token is the key; the token itself is never stored.
+  const cache = typeof CacheService === 'undefined' ? null : CacheService.getScriptCache();
+  const cacheKey = 'VIMO_AUTH_' + sha256Hex(project + '|' + ranchId + '|' + idToken).slice(0, 40);
+  if (cache) {
+    try {
+      const hit = JSON.parse(cache.get(cacheKey) || 'null');
+      if (hit && hit.ranchId === ranchId && typeof hit.uid === 'string') return hit;
+    } catch (_) {}
+  }
+  const who = checkMember(idToken, ranchId, apiKey, project);
+  if (who && cache) cache.put(cacheKey, JSON.stringify(who), AUTH_CACHE_SECONDS);
+  return who;
+}
+
+function checkMember(idToken, ranchId, apiKey, project) {
   const lookup = fetchJson('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' +
     encodeURIComponent(apiKey), {
     method: 'post',
@@ -139,9 +277,9 @@ function child(folder, name) {
 }
 
 function ranchFolder(who) {
-  const id = prop('VIMO_DRIVE_FOLDER_ID');
-  if (!id) throw new Error('setup');
-  return child(child(DriveApp.getFolderById(id), 'ranches'), who.ranch);
+  const root = vimoRoot();
+  if (!root) throw new Error('setup');
+  return child(child(root, 'ranches'), who.ranch);
 }
 
 function readJson(folder, name) {
@@ -156,8 +294,7 @@ function readJson(folder, name) {
 
 function writeOnce(folder, name, content, mime) {
   if (folder.getFilesByName(name).hasNext()) return false;
-  if (typeof content === 'string') folder.createFile(name, content, mime || 'application/json');
-  else folder.createFile(content.setName(name));
+  folder.createFile(name, content, mime || 'application/json');
   return true;
 }
 
@@ -323,7 +460,7 @@ function sample(who, folder, body) {
       String.fromCharCode.apply(null, bytes.slice(8, 12).map(b => b & 255)) !== 'WAVE') return {error: 'input'};
   const key = sha256Hex(who.ranch + '/' + who.person + '/' + body.eventId).slice(0, 40);
   const dir = child(child(folder, 'audio-opt-in'), who.person);
-  const created = writeOnce(dir, key + '.wav', Utilities.newBlob(bytes, 'audio/wav'));
+  const created = writeOnce(dir, key + '.wav', bytes, 'audio/wav');
   writeOnce(dir, key + '.json', JSON.stringify({
     schema: 'vimo.sample.v1', eventId: body.eventId, transcript: body.transcript,
     confirmed: label ? {cowId: label.cowId, litres: label.litres, session: label.session} : null,
@@ -384,10 +521,10 @@ function deleteMine(who, folder) {
 // it passes the regression gate (every old alias still resolves the same).
 
 function rebuildAliases() {
-  const id = prop('VIMO_DRIVE_FOLDER_ID');
-  if (!id) return;
+  const root = vimoRoot();
+  if (!root) return;
   const started = Date.now();
-  const ranches = child(DriveApp.getFolderById(id), 'ranches').getFolders();
+  const ranches = child(root, 'ranches').getFolders();
   while (ranches.hasNext() && Date.now() - started < 4 * 60 * 1000) {
     const lock = LockService.getScriptLock();
     if (!lock.tryLock(20000)) return;
@@ -473,35 +610,84 @@ function freeGeminiKey() {
   const key = prop('GEMINI_API_KEY');
   const project = prop('GEMINI_PROJECT_ID');
   if (!key || !/^[a-z][a-z0-9-]{4,29}$/.test(project)) return null;
-  // A full check passed in the last 60 s for this exact key and project:
-  // reuse it, so a run of voice sentences is not slowed by four lookups.
+  // A full check passed in the last 5 minutes for this exact key and
+  // project: reuse it, so voice sentences are not slowed by four lookups.
   const cache = typeof CacheService === 'undefined' ? null : CacheService.getScriptCache();
   const stamp = sha256Hex(project + '/' + key + '/' + GEMINI_MODEL).slice(0, 32);
   if (cache && cache.get('VIMO_GEMINI_FREE') === stamp) return key;
   const checked = checkFreeGeminiKey(key, project);
-  if (checked && cache) cache.put('VIMO_GEMINI_FREE', stamp, 60);
+  if (checked && cache) cache.put('VIMO_GEMINI_FREE', stamp, FREE_CHECK_SECONDS);
   return checked;
 }
 
-function checkFreeGeminiKey(key, project) {
+// Every step must pass, or no Gemini call is made. `report` (optional) is
+// told how each step went, for checkGeminiSetup; it never sees the key.
+function checkFreeGeminiKey(key, project, report) {
+  const say = report || (() => {});
   const headers = {
     Authorization: 'Bearer ' + ScriptApp.getOAuthToken(),
     'X-Goog-User-Project': project,
   };
-  const info = fetchJson('https://apikeys.googleapis.com/v2/keys:lookupKey?keyString=' +
-    encodeURIComponent(key), {headers}).data;
+  const lookup = fetchJson('https://apikeys.googleapis.com/v2/keys:lookupKey?keyString=' +
+    encodeURIComponent(key), {headers});
+  const info = lookup.data;
   const parent = info && /^projects\/([0-9]+)\/locations\/global$/.exec(info.parent || '');
+  say(!!(parent && info.name), 'API Keys API found this key (HTTP ' + lookup.status + ')' +
+    (parent && info.name ? '' : '. Enable "API Keys API" in ' + project + ', and check the key was copied whole.'));
   if (!parent || !info.name) return null;
-  const cloud = fetchJson('https://cloudresourcemanager.googleapis.com/v3/projects/' +
-    parent[1], {headers}).data;
+  const owner = fetchJson('https://cloudresourcemanager.googleapis.com/v3/projects/' +
+    parent[1], {headers});
+  const cloud = owner.data;
+  say(!!cloud && cloud.projectId === project, 'The key belongs to GEMINI_PROJECT_ID (HTTP ' + owner.status + ')' +
+    (!cloud ? '. Enable "Cloud Resource Manager API" in ' + project + '.'
+      : cloud.projectId !== project ? '. It belongs to ' + cloud.projectId + ' instead.' : ''));
   if (!cloud || cloud.projectId !== project) return null;
-  const billing = fetchJson('https://cloudbilling.googleapis.com/v1/projects/' +
-    project + '/billingInfo', {headers}).data;
+  const bill = fetchJson('https://cloudbilling.googleapis.com/v1/projects/' +
+    project + '/billingInfo', {headers});
+  const billing = bill.data;
   // Only an explicit "billing disabled, no billing account" passes.
-  if (!billing || billing.billingEnabled !== false || billing.billingAccountName) return null;
-  const model = fetchJson(GEMINI_ENDPOINT + GEMINI_MODEL, {headers: {'x-goog-api-key': key}}).data;
-  if (!model || !(model.supportedGenerationMethods || []).includes('generateContent')) return null;
-  return key;
+  const free = !!billing && billing.billingEnabled === false && !billing.billingAccountName;
+  say(free, 'Billing is off with no billing account (HTTP ' + bill.status + ')' +
+    (!billing ? '. Enable "Cloud Billing API" in ' + project + '.'
+      : free ? '' : '. Billing is linked: Gemini stays off. Use a project with no billing.'));
+  if (!free) return null;
+  const listed = fetchJson(GEMINI_ENDPOINT + GEMINI_MODEL, {headers: {'x-goog-api-key': key}});
+  const model = listed.data;
+  const ready = !!model && (model.supportedGenerationMethods || []).includes('generateContent');
+  say(ready, GEMINI_MODEL + ' is available to this key (HTTP ' + listed.status + ')' +
+    (ready ? '' : '. Enable "Generative Language API" in ' + project + '.'));
+  return ready ? key : null;
+}
+
+// Run from the editor after adding the Gemini script properties. It logs
+// each free check (never the key) and, only when all pass, makes one tiny
+// test call so the key is known to work before the app uses it.
+function checkGeminiSetup() {
+  let good = true;
+  const say = (ok, text) => { good = good && ok; console.log((ok ? 'OK   ' : 'FIX  ') + text); };
+  const key = prop('GEMINI_API_KEY');
+  const project = prop('GEMINI_PROJECT_ID');
+  say(prop('GEMINI_ENABLED') === 'true', 'GEMINI_ENABLED is "true"');
+  say(/^[a-z][a-z0-9-]{4,29}$/.test(project), 'GEMINI_PROJECT_ID looks like a project ID');
+  const kind = key.startsWith('AQ.') ? 'new AQ. key' : key.startsWith('AIza') ? 'older AIza key' : 'unknown kind';
+  say(!!key && key === key.trim() && !/\s/.test(key),
+    'GEMINI_API_KEY is set, ' + kind + ', ' + key.length + ' characters, no spaces');
+  if (good) good = !!checkFreeGeminiKey(key, project, say);
+  if (good) {
+    const test = fetchJson(GEMINI_ENDPOINT + GEMINI_MODEL + ':generateContent', {
+      method: 'post',
+      headers: {'x-goog-api-key': key},
+      contentType: 'application/json',
+      payload: JSON.stringify({
+        contents: [{role: 'user', parts: [{text: 'Reply with the single word OK.'}]}],
+        generationConfig: {temperature: 0, maxOutputTokens: 16},
+      }),
+    });
+    say(test.status === 200, 'One test call to Gemini answered (HTTP ' + test.status + ')' +
+      (test.status === 429 ? '. Free limit reached for now; try again later.' : ''));
+  }
+  console.log(good ? 'READY: free Gemini is set up for VIMO AI.' : 'NOT READY: fix the FIX line above, then run again.');
+  return good;
 }
 
 // Reserves one call under the lock, before calling. False: no room today.
@@ -620,8 +806,10 @@ function parseMilk(who, body) {
       },
     }),
   });
-  // A 429 or outage never retries (and never into a paid mode).
+  // A 429 or outage never retries (and never into a paid mode). A busy
+  // Free Tier (5xx) is told apart, so the app asks the owner to say it again.
   if (reply.status === 429) return {error: 'quota'};
+  if (reply.status >= 500) return {error: 'overloaded'};
   const parts = reply.data && reply.data.candidates && reply.data.candidates[0] &&
     reply.data.candidates[0].content && reply.data.candidates[0].content.parts;
   const part = parts && parts.find(item => !item.thought && item.text);
@@ -709,8 +897,10 @@ function hear(who, body) {
       },
     }),
   });
-  // A 429 or outage never retries (and never into a paid mode).
+  // A 429 or outage never retries (and never into a paid mode). A busy
+  // Free Tier (5xx) is told apart, so the app asks the owner to say it again.
   if (reply.status === 429) return {error: 'quota'};
+  if (reply.status >= 500) return {error: 'overloaded'};
   const parts = reply.data && reply.data.candidates && reply.data.candidates[0] &&
     reply.data.candidates[0].content && reply.data.candidates[0].content.parts;
   const part = parts && parts.find(item => !item.thought && item.text);

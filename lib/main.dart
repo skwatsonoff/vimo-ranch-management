@@ -51,6 +51,7 @@ import 'sync_support.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
+import 'voice_animal_check.dart';
 import 'voice_parser.dart';
 import 'milk_recognition_model.dart';
 import 'mic_permission.dart';
@@ -10485,10 +10486,6 @@ class _MainShellState extends State<MainShell> {
     super.dispose();
   }
 
-  /// Height reserved under every scroll view so the floating bar and the action
-  /// button never sit on top of content.
-  static const double bottomInset = Space.s88 + Space.s32;
-
   void _openCard(String type) {
     switch (type) {
       case 'cows':
@@ -10702,35 +10699,34 @@ class _MainShellState extends State<MainShell> {
             : _GlassAddButton(
                 onPressed: () => showWorkspaceAdd(context, order[tab]),
               ),
-        bottomNavigationBar: SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(
-              Space.s20,
-              0,
-              Space.s20,
-              Space.s12,
-            ),
-            child: Align(
-              alignment: Alignment.bottomCenter,
-              heightFactor: 1,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(
-                  maxWidth: Gold.contentWidth + Space.s88,
-                ),
-                child: _NavBar(
-                  index: tab,
-                  items: navItems,
-                  onChanged: (i) => setState(() {
-                    if (i != _tab) {
-                      _tabHistory.add(_tab);
-                      VoicePlayback.stopAll();
-                      _tab = i;
-                      _topEdge.value = _scrolledTabs.contains(i);
-                      vendorWorkspaceRevision.value++;
-                    }
-                  }),
-                ),
+        // Like the iOS 26 tab bar: it floats just above the home indicator,
+        // not a whole safe area plus a margin above it.
+        bottomNavigationBar: Padding(
+          padding: EdgeInsets.fromLTRB(
+            Space.s20,
+            0,
+            Space.s20,
+            floatingBarBottomGap(MediaQuery.viewPaddingOf(context).bottom),
+          ),
+          child: Align(
+            alignment: Alignment.bottomCenter,
+            heightFactor: 1,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                maxWidth: Gold.contentWidth + Space.s88,
+              ),
+              child: _NavBar(
+                index: tab,
+                items: navItems,
+                onChanged: (i) => setState(() {
+                  if (i != _tab) {
+                    _tabHistory.add(_tab);
+                    VoicePlayback.stopAll();
+                    _tab = i;
+                    _topEdge.value = _scrolledTabs.contains(i);
+                    vendorWorkspaceRevision.value++;
+                  }
+                }),
               ),
             ),
           ),
@@ -10861,6 +10857,12 @@ class _GlassAddButton extends StatelessWidget {
     ),
   );
 }
+
+/// Space under a floating bottom bar. With a home indicator (bottom inset)
+/// the bar sits a little inside the inset, as iOS 26 tab bars do; without
+/// one it keeps a 12 pt margin.
+double floatingBarBottomGap(double bottomInset) =>
+    bottomInset > 0 ? math.max(Space.s12, bottomInset - Space.s12) : Space.s12;
 
 /// The Add button belongs to the content it adds to. On a phone it sits at
 /// the trailing edge as usual; on a wide window, where content is a centred
@@ -11422,6 +11424,8 @@ class DashboardScreen extends StatelessWidget {
             return GridView.builder(
               itemCount: tiles.length,
               shrinkWrap: true,
+              // Nested: the outer list already clears the tab bar.
+              padding: EdgeInsets.zero,
               physics: const NeverScrollableScrollPhysics(),
               gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                 crossAxisCount: columns,
@@ -12223,12 +12227,13 @@ class _AnimalsScreenState extends State<AnimalsScreen> {
     int reveal = 0;
 
     return Shell(
+      edgeToEdge: true,
       child: ListView(
         padding: EdgeInsets.fromLTRB(
           Space.s20,
           widget.standalone ? Space.s56 : Space.s20,
           Space.s20,
-          _MainShellState.bottomInset,
+          floatingBarClearance(context, addButton: true),
         ),
         children: [
           if (!widget.standalone)
@@ -13454,6 +13459,8 @@ class _AnimalProfileScreenState extends State<AnimalProfileScreen> {
         if (male && metrics.isNotEmpty) ...[
           GridView.count(
             shrinkWrap: true,
+            // Nested: the outer list already clears the tab bar.
+            padding: EdgeInsets.zero,
             physics: const NeverScrollableScrollPhysics(),
             crossAxisCount: 2,
             crossAxisSpacing: Space.s12,
@@ -13513,6 +13520,8 @@ class _AnimalProfileScreenState extends State<AnimalProfileScreen> {
         if (isCow && !male) ...[
           GridView.count(
             shrinkWrap: true,
+            // Nested: the outer list already clears the tab bar.
+            padding: EdgeInsets.zero,
             physics: const NeverScrollableScrollPhysics(),
             crossAxisCount: 2,
             crossAxisSpacing: Space.s12,
@@ -17639,12 +17648,13 @@ class _SellScreenState extends State<SellScreen> {
     builder: (_, _, _) {
       final recent = stockRows().take(8).toList();
       return Shell(
+        edgeToEdge: true,
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(
+          padding: EdgeInsets.fromLTRB(
             Space.s20,
             Space.s8,
             Space.s20,
-            _MainShellState.bottomInset,
+            floatingBarClearance(context, addButton: true),
           ),
           children: [
             Row(
@@ -17869,14 +17879,15 @@ class _SellScreenState extends State<SellScreen> {
           }
 
           return Shell(
+            edgeToEdge: true,
             child: ListView(
               // The app bar already names the page; content starts right
               // beneath it.
-              padding: const EdgeInsets.fromLTRB(
+              padding: EdgeInsets.fromLTRB(
                 Space.s20,
                 Space.s8,
                 Space.s20,
-                _MainShellState.bottomInset,
+                floatingBarClearance(context, addButton: true),
               ),
               children: [
                 if (!isDataEntryUser)
@@ -18369,12 +18380,13 @@ class _ReportsScreenState extends State<ReportsScreen> {
     final net = income - expense;
 
     return Shell(
+      edgeToEdge: true,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(
+        padding: EdgeInsets.fromLTRB(
           Space.s20,
           Space.s8,
           Space.s20,
-          _MainShellState.bottomInset,
+          floatingBarClearance(context, addButton: true),
         ),
         children: [
           // The same plain segmented control as the vendor reports.
@@ -18390,6 +18402,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
               builder: (context, constraints) => GridView.count(
                 crossAxisCount: constraints.maxWidth >= 800 ? 4 : 2,
                 shrinkWrap: true,
+                // Nested: the outer list already clears the tab bar.
+                padding: EdgeInsets.zero,
                 physics: const NeverScrollableScrollPhysics(),
                 crossAxisSpacing: Space.s12,
                 mainAxisSpacing: Space.s12,
@@ -18939,6 +18953,8 @@ class ReportDetailScreen extends StatelessWidget {
         GridView.count(
           crossAxisCount: 2,
           shrinkWrap: true,
+          // Nested: the outer list already clears the tab bar.
+          padding: EdgeInsets.zero,
           physics: const NeverScrollableScrollPhysics(),
           crossAxisSpacing: Space.s12,
           mainAxisSpacing: Space.s12,

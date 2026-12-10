@@ -8,6 +8,7 @@
 2. [Code.gs](Code.gs) முழுவதையும் editor-இல் ஒட்டி Save.
 3. **Project Settings → Show “appsscript.json” manifest file in editor** இயக்கி, [appsscript.json](appsscript.json) உள்ளடக்கத்தை ஒட்டி Save.
    இது கேட்கும் அனுமதிகள்: Drive-இல் **இந்த script உருவாக்கிய கோப்புகள் மட்டும்** (`drive.file`), வெளி இணைப்பு, Cloud billing/project-ஐ **படிக்க மட்டும்**.
+   (Google-இன் `DriveApp` முழு Drive அனுமதி கேட்கும்; அதனால் இந்த script Drive REST API-ஐ `drive.file` உடன் பயன்படுத்துகிறது. Manifest-இல் உள்ள **Drive advanced service** Drive API-ஐ இயக்க மட்டுமே.)
 4. **Project Settings → Script properties**:
    - `FIREBASE_PROJECT_ID` = `my-ranch-sync`
    - `FIREBASE_WEB_API_KEY` = VIMO app-இன் பொது Web API key (`lib/firebase_options.dart` → web `apiKey`; இது ரகசியம் அல்ல)
@@ -24,6 +25,7 @@ Gemini **மூன்றும்** இருந்தால் மட்டு�
 1. [Google AI Studio → API keys](https://aistudio.google.com/api-keys) — **billing account இணைக்காத தனி project**-இல் key உருவாக்குங்கள். Card சேர்க்க வேண்டாம்.
 2. அதே project-இல் [Cloud Console API Library](https://console.cloud.google.com/apis/library)-இல் **API Keys API**, **Cloud Resource Manager API**, **Cloud Billing API**, **Generative Language API** Enable.
 3. Script properties: `GEMINI_PROJECT_ID`, `GEMINI_API_KEY` (key-ஐ **இங்கே மட்டும்** — chat-இலோ app-இலோ அல்ல), பிறகு `GEMINI_ENABLED` = `true`.
+   - பிறகு Editor-இல் `checkGeminiSetup` தேர்வு செய்து **Run**. ஒவ்வொரு சோதனைக்கும் `OK` அல்லது `FIX` வரி வரும் (key ஒருபோதும் log-இல் வராது); கடைசியில் `READY` வர வேண்டும். AI Studio இப்போது `AQ.` எனத் தொடங்கும் key மட்டுமே தருகிறது; அது சரியானதே.
 4. விருப்ப வரம்புகள்: `GEMINI_RANCH_DAILY` (இயல்பு 40), `GEMINI_GLOBAL_DAILY` (இயல்பு 150).
 
 ### Gemini உங்கள் குரலைக் கேட்க (iPhone குரல் பதிவு)

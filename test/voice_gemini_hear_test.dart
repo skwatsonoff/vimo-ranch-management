@@ -108,22 +108,31 @@ void main() {
     expect(calls, 0);
   });
 
-  test('bridge errors map to quota, offline or unavailable', () async {
-    Future<CaptureError> errorFor(Object thrown) async {
+  test('bridge errors: a passing hiccup is a "missed" sentence, the rest end the session', () async {
+    Future<Object> errorFor(Object thrown) async {
       final stt = GeminiSpeechToText(ready: () => true, call: (op, fields) async => throw thrown);
       try {
         await stt.transcribe(wav(8000), locale: 'ta-IN');
+      } on SpeechMissed catch (e) {
+        return ('missed', e.error);
       } on SpeechServiceFailure catch (e) {
-        return e.error;
+        return ('failed', e.error);
       }
       fail('no failure');
     }
 
-    expect(await errorFor(StateError('quota')), CaptureError.quota);
-    expect(await errorFor(StateError('busy')), CaptureError.quota);
-    expect(await errorFor(TimeoutException('slow')), CaptureError.offline);
-    expect(await errorFor(StateError('billing')), CaptureError.recognitionUnavailable);
-    expect(await errorFor(StateError('consent')), CaptureError.recognitionUnavailable);
+    // The day's free limit is used up: stop, the screen says so.
+    expect(await errorFor(StateError('quota')), ('failed', CaptureError.quota));
+    // Gemini busy or overloaded (503), slow or no network: only this sentence
+    // is lost; the listener keeps going and asks to say it again.
+    expect(await errorFor(StateError('busy')), ('missed', CaptureError.recognitionUnavailable));
+    expect(await errorFor(StateError('overloaded')), ('missed', CaptureError.recognitionUnavailable));
+    expect(await errorFor(StateError('unavailable')), ('missed', CaptureError.recognitionUnavailable));
+    expect(await errorFor(TimeoutException('slow')), ('missed', CaptureError.offline));
+    expect(await errorFor(Exception('XMLHttpRequest error.')), ('missed', CaptureError.offline));
+    // Setup problems are not fixed by speaking again.
+    expect(await errorFor(StateError('billing')), ('failed', CaptureError.recognitionUnavailable));
+    expect(await errorFor(StateError('consent')), ('failed', CaptureError.recognitionUnavailable));
   });
 
   test('without a bridge or opt-in, the default service is not configured', () {

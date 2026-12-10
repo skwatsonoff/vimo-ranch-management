@@ -33,56 +33,66 @@ function makeWorld() {
     geminiBodies: [],
     files: new Map(), // path -> {content, trashed}
     cache: {},
+    cacheSeconds: {},
+    logs: [],
   };
   const reply = (data, status = 200) => ({getResponseCode: () => status, getContentText: () => JSON.stringify(data)});
-  function folderAt(p) {
-    return {
-      p,
-      getId: () => p,
-      getName: () => p.split('/').pop(),
-      getFoldersByName(name) {
-        const sub = p + '/' + name;
-        const exists = [...w.files.keys()].some(k => k.startsWith(sub + '/')) || w.files.has(sub + '/');
-        let used = false;
-        return {hasNext: () => exists && !used, next: () => { used = true; return folderAt(sub); }};
-      },
-      createFolder(name) { w.files.set(p + '/' + name + '/', {dir: true}); return folderAt(p + '/' + name); },
-      getFolders() {
-        const names = new Set();
-        for (const k of w.files.keys()) {
-          if (!k.startsWith(p + '/')) continue;
-          const rest = k.slice(p.length + 1);
-          if (rest.includes('/')) names.add(rest.split('/')[0]);
-        }
-        const list = [...names].map(n => folderAt(p + '/' + n));
-        return {hasNext: () => list.length > 0, next: () => list.shift()};
-      },
-      getFiles() {
-        const list = [...w.files.entries()]
-          .filter(([k, v]) => !v.dir && !v.trashed && k.startsWith(p + '/') && !k.slice(p.length + 1).includes('/'))
-          .map(([k]) => fileAt(k));
-        return {hasNext: () => list.length > 0, next: () => list.shift()};
-      },
-      getFilesByName(name) {
-        const f = w.files.get(p + '/' + name);
-        const ok = f && !f.trashed && !f.dir;
-        let used = false;
-        return {hasNext: () => ok && !used, next: () => { used = true; return fileAt(p + '/' + name); }};
-      },
-      createFile(nameOrBlob, content) {
-        if (typeof nameOrBlob === 'string') w.files.set(p + '/' + nameOrBlob, {content});
-        else w.files.set(p + '/' + nameOrBlob.name, {content: nameOrBlob.bytes});
-      },
-      setTrashed() { for (const k of w.files.keys()) if (k.startsWith(p + '/')) w.files.get(k).trashed = true; },
-    };
-  }
-  function fileAt(k) {
-    return {
-      getName: () => k.split('/').pop(),
-      getBlob: () => ({getDataAsString: () => w.files.get(k).content}),
-      setContent: c => { w.files.get(k).content = c; },
-      setTrashed: () => { w.files.get(k).trashed = true; },
-    };
+  // A small Drive REST v3 (drive.file) fake. A file's ID is its path, so the
+  // checks below can look at w.files by path.
+  const bytesOf = arr => Buffer.from(arr.map(b => b & 255));
+  const parentOf = k => k.replace(/\/$/, '').split('/').slice(0, -1).join('/');
+  function driveFetch(url, options) {
+    if (!(options.headers && options.headers.Authorization === 'Bearer script-token')) return reply({}, 401);
+    if (!options.muteHttpExceptions) throw Error('drive calls must mute HTTP exceptions');
+    const u = new URL(url);
+    const method = (options.method || 'get').toLowerCase();
+    const id = decodeURIComponent(u.pathname.replace(/^\/(upload\/)?drive\/v3\/files\/?/, ''));
+    if (method === 'get' && !id) {
+      const q = u.searchParams.get('q');
+      const parent = /^'((?:[^'\\]|\\.)*)' in parents and trashed = false and /.exec(q)[1].replace(/\\(.)/g, '$1');
+      const name = /name = '((?:[^'\\]|\\.)*)'/.exec(q);
+      const folders = q.includes("mimeType = 'application/vnd.google-apps.folder'");
+      const files = [];
+      for (const [k, v] of w.files) {
+        const dir = k.endsWith('/');
+        if (v.trashed || dir !== folders || parentOf(k) !== parent) continue;
+        const n = k.replace(/\/$/, '').split('/').pop();
+        if (name && n !== name[1].replace(/\\(.)/g, '$1')) continue;
+        files.push({id: k.replace(/\/$/, ''), name: n});
+      }
+      w.driveLists = (w.driveLists || 0) + 1;
+      return reply({files});
+    }
+    if (method === 'get' && u.searchParams.get('alt') === 'media') {
+      const f = w.files.get(id);
+      return f && !f.trashed ? {getResponseCode: () => 200, getContentText: () => String(f.content)} : reply({}, 404);
+    }
+    if (method === 'post' && !url.includes('/upload/')) {
+      const meta = JSON.parse(options.payload);
+      assert.equal(meta.mimeType, 'application/vnd.google-apps.folder');
+      const k = (meta.parents ? meta.parents[0] + '/' : '') + meta.name;
+      w.files.set(k + '/', {dir: true});
+      return reply({id: k});
+    }
+    if (method === 'post' && u.searchParams.get('uploadType') === 'multipart') {
+      const boundary = /boundary=(\S+)/.exec(options.contentType)[1];
+      const parts = bytesOf(options.payload).toString('latin1').split('--' + boundary);
+      const body = part => part.slice(part.indexOf('\r\n\r\n') + 4).replace(/\r\n$/, '');
+      const meta = JSON.parse(Buffer.from(body(parts[1]), 'latin1').toString('utf8'));
+      const raw = Buffer.from(body(parts[2]), 'latin1');
+      const k = meta.parents[0] + '/' + meta.name;
+      w.files.set(k, {content: meta.mimeType === 'application/json' ? raw.toString('utf8') : raw, mime: meta.mimeType});
+      return reply({id: k});
+    }
+    if (method === 'patch' && u.searchParams.get('uploadType') === 'media') {
+      w.files.get(id).content = bytesOf(options.payload).toString('utf8');
+      return reply({id});
+    }
+    if (method === 'patch' && JSON.parse(options.payload).trashed === true) {
+      for (const [k, v] of w.files) if (k === id || k.startsWith(id + '/')) v.trashed = true;
+      return reply({id});
+    }
+    throw Error('unexpected drive call ' + method + ' ' + url);
   }
   w.runtime = vm.createContext({
     PropertiesService: {getScriptProperties: () => ({
@@ -93,22 +103,28 @@ function makeWorld() {
     })},
     CacheService: {getScriptCache: () => ({
       get: k => (w.cache[k] === undefined ? null : w.cache[k]),
-      put: (k, v) => { w.cache[k] = v; },
+      put: (k, v, seconds) => { w.cache[k] = v; w.cacheSeconds[k] = seconds; },
     })},
     ScriptApp: {getOAuthToken: () => 'script-token'},
     LockService: {getScriptLock: () => ({tryLock: () => true, releaseLock: () => {}})},
     ContentService: {MimeType: {JSON: 'json'}, createTextOutput: s => ({setMimeType: () => JSON.parse(s)})},
-    DriveApp: {getFolderById: id => folderAt(id), createFolder: n => folderAt(n)},
     Utilities: {
       DigestAlgorithm: {SHA_256: 'sha256'},
       Charset: {UTF_8: 'utf8'},
       computeDigest: (_, text) => [...crypto.createHash('sha256').update(text, 'utf8').digest()].map(b => (b > 127 ? b - 256 : b)),
       formatDate: () => '2026-11-16',
       base64Decode: s => [...Buffer.from(s, 'base64')],
-      newBlob: (bytes) => ({bytes, setName(n) { this.name = n; return this; }}),
+      newBlob: () => ({
+        data: [],
+        setDataFromString(text) { this.data = [...Buffer.from(text, 'utf8')].map(b => (b > 127 ? b - 256 : b)); return this; },
+        getBytes() { return this.data.slice(); },
+      }),
+      getUuid: () => crypto.randomUUID(),
     },
+    console: {log: m => w.logs.push(m)},
     UrlFetchApp: {fetch(url, options = {}) {
       w.calls.push(url);
+      if (url.startsWith('https://www.googleapis.com/')) return driveFetch(url, options);
       if (url.includes('identitytoolkit')) {
         const uid = w.users[JSON.parse(options.payload).idToken];
         return uid ? reply({users: [{localId: uid}]}) : reply({error: {message: 'INVALID_ID_TOKEN'}}, 400);
@@ -120,7 +136,7 @@ function makeWorld() {
       }
       if (url.includes('apikeys.googleapis.com')) return reply({parent: 'projects/123/locations/global', name: 'k'});
       if (url.includes('cloudresourcemanager')) return reply({projectId: 'vimo-free-test'});
-      if (url.includes('cloudbilling')) return reply(w.billing);
+      if (url.includes('cloudbilling')) return w.billing ? reply(w.billing) : reply({}, 403);
       if (url.endsWith(':generateContent')) {
         w.geminiCalls++;
         w.geminiBodies.push(options.payload);
@@ -146,6 +162,85 @@ const example = (over = {}) => ({
   schema: 'vimo.example.v1', eventId: crypto.randomBytes(16).toString('hex'), lang: 'ta',
   text: 'செவ்வாள அஞ்சு லிட்டர்', cowId: 'cow_7', cowSpoken: 'செவ்வாள', litres: 5, session: 'Morning',
   intent: 'milk_record', label: 'confirmed', provenance: 'vimo', datasetVersion: 1, ...over,
+});
+
+check('setup makes one private folder with drive.file only, never the full Drive scope', () => {
+  const w = makeWorld();
+  delete w.props.VIMO_DRIVE_FOLDER_ID;
+  const id = w.runtime.setupVimoFolder();
+  assert.equal(id, 'VIMO AI');
+  assert.ok(w.files.get('VIMO AI/').dir);
+  assert.equal(w.props.VIMO_DRIVE_FOLDER_ID, 'VIMO AI');
+  assert.equal(w.runtime.setupVimoFolder(), 'VIMO AI');
+  assert.equal([...w.files.keys()].length, 1);
+  assert.ok(w.logs.length === 2 && !w.logs.join(' ').includes('script-token'));
+  const code = fs.readFileSync(path.join(__dirname, 'Code.gs'), 'utf8');
+  assert.ok(!/DriveApp\s*\./.test(code));
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'appsscript.json'), 'utf8'));
+  const scopes = manifest.oauthScopes;
+  assert.ok(!/\bDrive\.[A-Z]/.test(code));
+  assert.deepEqual(manifest.dependencies.enabledAdvancedServices.map(x => x.serviceId), ['drive']);
+  assert.ok(scopes.includes('https://www.googleapis.com/auth/drive.file'));
+  assert.ok(!scopes.some(x => /\/auth\/drive(\.readonly)?$/.test(x)));
+});
+
+check('Drive keeps Tamil text and voice bytes exactly', () => {
+  const w = makeWorld();
+  w.post({op: 'consent', text: true, voice: true});
+  const wav = Buffer.alloc(44 + 1600); wav.write('RIFF', 0); wav.write('WAVE', 8);
+  for (let i = 44; i < wav.length; i++) wav[i] = i % 256;
+  assert.equal(w.post({op: 'sample', eventId: crypto.randomBytes(16).toString('hex'),
+    wav: wav.toString('base64'), transcript: 'செவ்வாள அஞ்சு லிட்டர்'}).ok, true);
+  const saved = [...w.files.entries()].filter(([k]) => k.includes('/audio-opt-in/'));
+  const audio = saved.find(([k]) => k.endsWith('.wav'))[1];
+  assert.ok(Buffer.compare(audio.content, wav) === 0 && audio.mime === 'audio/wav');
+  const json = JSON.parse(saved.find(([k]) => k.endsWith('.json'))[1].content);
+  assert.equal(json.transcript, 'செவ்வாள அஞ்சு லிட்டர்');
+  const consent = [...w.files.entries()].find(([k, v]) => k.includes('/consent/') && !v.dir);
+  assert.equal(JSON.parse(consent[1].content).voice, true);
+  w.post({op: 'consent', text: true, voice: false});
+  assert.equal(JSON.parse(consent[1].content).voice, false);
+});
+
+check('checkGeminiSetup: logs each free check, never the key; tests only when all pass', () => {
+  let w = makeWorld();
+  assert.equal(w.runtime.checkGeminiSetup(), true);
+  assert.equal(w.geminiCalls, 1);
+  assert.ok(w.logs.at(-1).startsWith('READY'));
+  assert.ok(w.logs.every(l => !l.includes('server-only-key') && !l.includes('script-token')));
+  for (const [label, change, words] of [
+    ['billing on', x => { x.billing = {billingEnabled: true}; }, 'Billing is linked'],
+    ['billing api off', x => { x.billing = null; }, 'Enable "Cloud Billing API"'],
+    ['key with a space', x => { x.props.GEMINI_API_KEY = 'server-only-key '; }, 'no spaces'],
+    ['switch off', x => { x.props.GEMINI_ENABLED = 'yes'; }, 'GEMINI_ENABLED'],
+    ['model gone', x => { x.modelOk = false; }, 'Generative Language API'],
+  ]) {
+    w = makeWorld();
+    change(w);
+    assert.equal(w.runtime.checkGeminiSetup(), false, label);
+    assert.equal(w.geminiCalls, 0, label);
+    assert.ok(w.logs.some(l => l.startsWith('FIX') && l.includes(words)), label + ': ' + w.logs.join(' | '));
+    assert.ok(w.logs.at(-1).startsWith('NOT READY'), label);
+    assert.ok(w.logs.every(l => !l.includes('server-only-key')), label);
+  }
+});
+
+check('sign-in is checked once per 5 minutes per token; the token is never a cache key', () => {
+  const w = makeWorld();
+  w.post({op: 'status'});
+  const lookups = () => w.calls.filter(u => u.includes('identitytoolkit') || u.includes('firestore.googleapis.com')).length;
+  assert.equal(lookups(), 2);
+  w.post({op: 'status'});
+  w.post({op: 'status'});
+  assert.equal(lookups(), 2);
+  assert.ok(Object.keys(w.cache).every(k => !k.includes('good-token')));
+  assert.ok(Object.values(w.cache).every(v => !String(v).includes('good-token')));
+  // Another ranch or another token is checked on its own.
+  w.post({op: 'status', ranchId: 'ranch_2'});
+  assert.equal(lookups(), 4);
+  assert.ok(w.calls.some(u => u.includes('/documents/ranches/ranch_2/members/')));
+  assert.deepEqual(w.post({op: 'status', idToken: 'other-token'.padEnd(120, 'y')}), {error: 'access'});
+  assert.equal(lookups(), 6);
 });
 
 check('old shared access code and missing tokens are refused with zero Gemini calls', () => {
@@ -289,8 +384,10 @@ check('VIMO AI learning: labelled voice samples, counted per person, removed wit
     assert.deepEqual(post({label: {...label, ...bad}}), {error: 'input'});
   }
   w.member.role = 'Viewer';
+  w.cache = {}; // the 5-minute sign-in cache has run out
   assert.deepEqual(post(), {error: 'access'});
   w.member.role = 'Editor';
+  w.cache = {};
   w.post({op: 'deleteMine'});
   assert.deepEqual(JSON.parse(JSON.stringify(w.post({op: 'status'}).learned)), {examples: 0, samples: 0});
   assert.equal(w.geminiCalls, 0);
@@ -408,6 +505,12 @@ check('hear: own daily voice quota; 429 never retried; bad replies dropped', () 
   w = makeWorld(); w.geminiStatus = 429;
   assert.deepEqual(hearPost(w), {error: 'quota'});
   assert.equal(w.geminiCalls, 1);
+  for (const status of [500, 503]) {
+    w = makeWorld(); w.geminiStatus = status;
+    assert.deepEqual(hearPost(w), {error: 'overloaded'}, 'busy Free Tier ' + status);
+    assert.deepEqual(w.post(), {error: 'overloaded'}, 'text call, busy ' + status);
+    assert.equal(w.geminiCalls, 2, 'never retried');
+  }
   for (const bad of ['not json', JSON.stringify({schema: 'other', text: 'x'}), hearReply('x'.repeat(401)),
     JSON.stringify({schema: 'vimo.hear.v1', text: 5})]) {
     w = makeWorld(); w.geminiText = bad;
@@ -434,11 +537,12 @@ check('hear: one call gives words and reading; unknown cows or bad readings are 
   assert.deepEqual(schema.required, ['schema', 'text', 'reading']);
 });
 
-check('free check is cached for 60 s per key; a new key is checked again', () => {
+check('free check is cached for 5 minutes per key; a new key is checked again', () => {
   const w = makeWorld();
   w.geminiText = hearReply('ஒன்று');
   hearPost(w); hearPost(w);
   assert.equal(w.calls.filter(u => u.includes('cloudbilling')).length, 1);
+  assert.equal(w.cacheSeconds.VIMO_GEMINI_FREE, 300);
   w.props.GEMINI_API_KEY = 'another-key';
   hearPost(w);
   assert.equal(w.calls.filter(u => u.includes('cloudbilling')).length, 2);
