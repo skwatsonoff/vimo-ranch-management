@@ -30,6 +30,18 @@ class ScriptedAsr implements SpeechToTextService {
   }
 }
 
+class ScreenLive implements LiveWords {
+  final List<Completer<LiveTicket>> asks = [];
+  @override
+  bool get enabled => true;
+  @override
+  Future<LiveTicket> ticket({List<String> hints = const []}) {
+    final c = Completer<LiveTicket>();
+    asks.add(c);
+    return c.future;
+  }
+}
+
 void main() {
   late Directory directory;
   setUpAll(() async {
@@ -374,6 +386,45 @@ void main() {
     );
     await close(tester);
   };
+
+  scenarios['live words: shown while speaking, never acted on; final words saved once'] =
+      (tester) async {
+        final live = ScreenLive();
+        debugLiveWords = live;
+        addTearDown(() => debugLiveWords = null);
+        await open(tester);
+        await tapAction(tester);
+        await tester.pump();
+        expect(mic.calls, ['start:1', 'expectLive:1']);
+        live.asks.single.complete(
+          const LiveTicket('wss://generativelanguage.googleapis.com/ws/x', 't', '{"model":"m"}'),
+        );
+        mic.ready();
+        await settle(tester);
+        expect(mic.calls, contains('connectLive:1'));
+        mic.liveWords(1, 'partial', text: 'கண்மணி');
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.text('கண்மணி'), findsOneWidget, reason: 'interim words on screen');
+        expect(mic.calls.where((c) => c.startsWith('endSilence')), isEmpty,
+            reason: 'no full entry yet: normal pause');
+        mic.liveWords(1, 'partial', text: 'கண்மணி அஞ்சு லிட்டர்');
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(mic.calls, contains('endSilence:1:450'), reason: 'a full entry ends sooner');
+        // Waiting long after the interim words: nothing is acted on.
+        await settle(tester);
+        await settle(tester);
+        expect(find.textContaining('சேர்த்தேன்'), findsNothing);
+        expect(asr.calls, isEmpty, reason: 'never a second transcription');
+        mic.speakLive(1, 1);
+        await tester.pump();
+        mic.liveWords(1, 'final', text: 'கண்மணி அஞ்சு லிட்டர்');
+        await settle(tester);
+        // The final words entered the normal dialogue: an earlier scenario
+        // already saved 5 L for Kanmani, so the existing duplicate guard asks.
+        expect(spoken.last, contains('ஏற்கனவே 5 லிட்டர் இருக்கு'));
+        expect(asr.calls, isEmpty);
+        await close(tester);
+      };
 
   testWidgets('capture path on the real voice screen', (tester) async {
     for (final entry in scenarios.entries) {

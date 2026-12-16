@@ -21,6 +21,15 @@ extension type _Mic(JSObject _) implements JSObject {
   external void gate(int generation, bool on);
   external void stop(int generation, String reason);
   external String capabilities();
+  external bool expectLive(int generation);
+  external bool connectLive(
+    int generation,
+    String url,
+    String token,
+    String setupJson,
+  );
+  external void cancelLive(int generation, String reason);
+  external void endSilence(int generation, int ms);
 }
 
 extension type _Legacy(JSObject _) implements JSObject {
@@ -63,6 +72,17 @@ class WebCaptureBackend implements CaptureBackend {
           );
         case 'level':
           _events.add(CaptureLevelEvent(gen, (m['level'] as num).toDouble()));
+        case 'live':
+          _events.add(
+            CaptureLiveEvent(
+              gen,
+              '${m['kind']}',
+              utterance: (m['utt'] as num?)?.toInt() ?? 0,
+              text: m['text'] is String ? m['text'] as String : '',
+              state: m['state'] as String?,
+              reason: m['reason'] as String?,
+            ),
+          );
         case 'diag':
           // Only steps, flags and error names: never audio or words.
           _events.add(
@@ -75,10 +95,22 @@ class WebCaptureBackend implements CaptureBackend {
     } catch (_) {}
   }
 
-  void _onSegment(JSNumber gen, JSUint8Array wav, JSNumber seconds) {
+  void _onSegment(
+    JSNumber gen,
+    JSUint8Array wav,
+    JSNumber seconds,
+    JSNumber? utterance,
+    JSBoolean? live,
+  ) {
     _events.add(
       CaptureSpeechEvent(
-        CapturedSpeech(gen.toDartInt, wav.toDart, seconds.toDartDouble),
+        CapturedSpeech(
+          gen.toDartInt,
+          wav.toDart,
+          seconds.toDartDouble,
+          utterance: utterance?.toDartInt ?? 0,
+          live: live?.toDart ?? false,
+        ),
       ),
     );
   }
@@ -126,6 +158,36 @@ class WebCaptureBackend implements CaptureBackend {
   void stop(int generation, String reason) {
     try {
       _mic?.stop(generation, reason);
+    } catch (_) {}
+  }
+
+  @override
+  void expectLive(int generation) {
+    try {
+      _mic?.expectLive(generation);
+    } catch (_) {}
+  }
+
+  @override
+  void connectLive(int generation, LiveTicket ticket) {
+    try {
+      _mic?.connectLive(generation, ticket.url, ticket.token, ticket.setupJson);
+    } catch (_) {
+      cancelLive(generation, 'connect');
+    }
+  }
+
+  @override
+  void cancelLive(int generation, String reason) {
+    try {
+      _mic?.cancelLive(generation, reason);
+    } catch (_) {}
+  }
+
+  @override
+  void endSilence(int generation, int ms) {
+    try {
+      _mic?.endSilence(generation, ms);
     } catch (_) {}
   }
 }

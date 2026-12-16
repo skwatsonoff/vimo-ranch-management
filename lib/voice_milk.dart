@@ -414,6 +414,14 @@ SpeechToTextService? debugSpeechToText;
 SpeechToTextService voiceSpeechToText() =>
     debugSpeechToText ?? GeminiSpeechToText();
 
+/// Tests replace the live-words source.
+@visibleForTesting
+LiveWords? debugLiveWords;
+
+/// Live words while speaking (VIMO Voice 2.0): only when this phone chose
+/// it and the bridge allows it; otherwise sentence by sentence as before.
+LiveWords voiceLiveWords() => debugLiveWords ?? BridgeLiveWords();
+
 class VoiceMilkScreen extends StatefulWidget {
   const VoiceMilkScreen({super.key});
 
@@ -922,13 +930,25 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         locale: _locale,
         hints: voiceHotwords(),
         log: VoiceDiagnostics.log,
+        live: voiceLiveWords(),
+        keepClip: GeminiSpeechToText.rememberClip,
       );
       final engine = CaptureVoiceEngine(controller);
       _engine = engine;
       _listenTo(engine);
       // Every phase change redraws the status (connecting, processing...).
-      _engineSubs.add(controller.phases.listen((_) {
-        if (mounted) setState(() {});
+      var previous = controller.phase;
+      _engineSubs.add(controller.phases.listen((phase) {
+        // A sentence finished without words (nothing said, or asked again):
+        // its live words leave the screen.
+        final cleared = previous == CapturePhase.processing &&
+            phase == CapturePhase.listening;
+        previous = phase;
+        if (mounted) {
+          setState(() {
+            if (cleared) _partial = '';
+          });
+        }
       }));
       _engineSubs.add(controller.missed.listen((_) => _onMissed()));
     }
@@ -1203,6 +1223,13 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     if (words.isEmpty || words == _consumed) return;
     final alternatives = [words, ...result.alternatives];
     _lastConfidence = result.confidence;
+    final capture = _capture;
+    if (!result.isFinal && capture != null) {
+      // Live words: shown as they come, never acted on. Only the final words
+      // of the sentence (from the capture engine) enter the dialogue.
+      _livePartial(capture.controller, words);
+      return;
+    }
     if (!result.isFinal) {
       // Keep the microphone open past VIMO's own end-of-sentence pause.
       _engine?.changePauseFor(const Duration(milliseconds: 2600));
@@ -1227,6 +1254,45 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       return;
     }
     _sentence(alternatives);
+  }
+
+  /// The live partial last checked for a full entry, and its answer.
+  String _quickChecked = '';
+
+  void _livePartial(VoiceCaptureController controller, String words) {
+    if (words == _partial) return;
+    if (_partial.isEmpty) {
+      HapticFeedback.selectionClick();
+      if (!_firstWordsLogged && _listenStartedAt != null) {
+        _firstWordsLogged = true;
+        VoiceDiagnostics.log('first_words', {
+          'ms': DateTime.now().difference(_listenStartedAt!).inMilliseconds,
+          'live': true,
+        });
+      }
+    }
+    if (words.length > _partial.length) _hear.forward(from: 0);
+    setState(() => _partial = words);
+    // A full entry in the words so far (a sure cow and one amount): end
+    // the sentence after a shorter pause. Anything else keeps the normal
+    // pause, so people who stop to think are not cut off.
+    if (words == _quickChecked || _phase == _VoicePhase.sleeping) return;
+    _quickChecked = words;
+    try {
+      final c = parseVoiceCommand(
+        voiceRewrite(words),
+        cowNames(),
+        aliases: cowNameAliases(),
+      );
+      final full = c.cowIsSure &&
+          c.litres != null &&
+          c.quantityOptions.isEmpty &&
+          c.closeCows.length < 2 &&
+          !c.invalidQuantity &&
+          !c.sale &&
+          !c.correction;
+      if (full) controller.quickEnd();
+    } catch (_) {}
   }
 
   /// One finished sentence: act on it once, then listen afresh.

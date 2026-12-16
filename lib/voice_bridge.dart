@@ -59,6 +59,9 @@ class VoiceDriveState {
   /// This person chose "Let Gemini hear my voice" (iPhone voice entry).
   static bool geminiVoiceOptIn = false;
   static bool geminiSwitch = false;
+
+  /// The bridge allows live words while speaking (GEMINI_LIVE_ENABLED).
+  static bool liveSwitch = false;
   static int aliasVersion = 0;
   static int examplesSent = 0;
   static int samplesSent = 0;
@@ -78,7 +81,7 @@ class VoiceDriveState {
   static Set<String> conflicts = const {};
 
   static void reset() {
-    connected = textConsent = voiceConsent = geminiOptIn = geminiVoiceOptIn = geminiSwitch = false;
+    connected = textConsent = voiceConsent = geminiOptIn = geminiVoiceOptIn = geminiSwitch = liveSwitch = false;
     aliasVersion = examplesSent = examplesSkipped = samplesSent = 0;
     learnedExamples = learnedSamples = 0;
     lastSync = null;
@@ -147,6 +150,7 @@ class _VoiceBridge {
     VoiceDriveState.geminiOptIn = consent['gemini'] == true;
     VoiceDriveState.geminiVoiceOptIn = consent['geminiVoice'] == true;
     VoiceDriveState.geminiSwitch = status['geminiSwitch'] == true;
+    VoiceDriveState.liveSwitch = status['liveSwitch'] == true;
     final learned = asMap(status['learned']);
     VoiceDriveState.learnedExamples = toInt(learned['examples']);
     VoiceDriveState.learnedSamples = toInt(learned['samples']);
@@ -249,6 +253,15 @@ class GeminiSpeechToText implements SpeechToTextService {
     _clips.clear();
   }
 
+  /// Keeps the audio of a sentence heard by live words (memory only, the
+  /// same eight-clip limit), for VIMO AI learning after a confirmed save.
+  static void rememberClip(String text, Uint8List wav) {
+    final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (clean.isEmpty) return;
+    if (_clips.length >= 8) _clips.remove(_clips.keys.first);
+    _clips[clean] = wav;
+  }
+
   @override
   bool get configured =>
       _ready?.call() ??
@@ -320,6 +333,81 @@ class GeminiSpeechToText implements SpeechToTextService {
     if (_clips.length >= 8) _clips.remove(_clips.keys.first);
     _clips[clean] = wav;
     return clean;
+  }
+}
+
+/// This phone's choice: show live words while speaking (VIMO Voice 2.0).
+/// Off by default; turning it off is the immediate rollback.
+const voiceLiveWordsSetting = 'voiceLiveWords';
+
+bool voiceLiveWordsChosen() => settingValue(voiceLiveWordsSetting, false) == true;
+
+/// Live words through the owner's bridge: a one-use, short-lived token for
+/// Google's streaming speech-to-text (Free Tier). Used only when this phone
+/// chose it, the bridge allows it, and this person lets Gemini hear their
+/// voice (the same choice as sentence-by-sentence hearing).
+class BridgeLiveWords implements LiveWords {
+  BridgeLiveWords({
+    Future<Map<String, dynamic>> Function(String op, Map<String, Object?> fields)? call,
+    bool Function()? ready,
+  }) : _call = call, // ignore: prefer_initializing_formals
+       _ready = ready; // ignore: prefer_initializing_formals
+
+  final Future<Map<String, dynamic>> Function(String op, Map<String, Object?> fields)? _call;
+  final bool Function()? _ready;
+
+  static final _url = RegExp(
+    r'^wss://generativelanguage\.googleapis\.com/ws/[A-Za-z0-9._]+$',
+  );
+
+  @override
+  bool get enabled =>
+      _ready?.call() ??
+      (voiceLiveWordsChosen() &&
+          VoiceDriveState.liveSwitch &&
+          GeminiSpeechToText().configured);
+
+  @override
+  Future<LiveTicket> ticket({List<String> hints = const []}) async {
+    final bridge = _VoiceBridge.current;
+    final call = _call ??
+        (bridge == null
+            ? null
+            : (String op, Map<String, Object?> fields) =>
+                bridge.call(op, fields, const Duration(seconds: 10)));
+    if (call == null) throw const LiveUnavailable('setup');
+    final names = [
+      for (final h in hints.take(40))
+        if (h.trim().isNotEmpty && h.trim().length <= 40) h.trim(),
+    ];
+    final Map<String, dynamic> reply;
+    try {
+      reply = await call('live', {'geminiVoiceOptIn': true, 'hints': names});
+    } on TimeoutException {
+      throw const LiveUnavailable('timeout');
+    } catch (error) {
+      final code = '$error'.replaceAll('Bad state: ', '');
+      throw LiveUnavailable(
+        const {'off', 'quota', 'billing', 'consent', 'access', 'overloaded'}.contains(code)
+            ? code
+            : 'unavailable',
+      );
+    }
+    final url = reply['url'];
+    final token = reply['token'];
+    final setup = reply['setup'];
+    if (reply['schema'] != 'vimo.live.v1' ||
+        url is! String ||
+        !_url.hasMatch(url) ||
+        token is! String ||
+        token.isEmpty ||
+        token.length > 4096 ||
+        token.contains(RegExp(r'\s')) ||
+        setup is! Map ||
+        setup['model'] is! String) {
+      throw const LiveUnavailable('reply');
+    }
+    return LiveTicket(url, token, jsonEncode(setup));
   }
 }
 
@@ -609,7 +697,9 @@ class _VoiceBridgeScreenState extends State<VoiceBridgeScreen> {
           children: [
             Text(bi('Status', 'நிலை'), style: Theme.of(context).textTheme.titleMedium),
             _fact(bi('Speech recognition (iPhone)', 'குரல் அறிதல் (iPhone)'), geminiHears
-                ? bi('Gemini (Free Tier)', 'Gemini (இலவசம்)')
+                ? (BridgeLiveWords().enabled
+                    ? bi('Gemini live words (Free Tier)', 'Gemini live எழுத்து (இலவசம்)')
+                    : bi('Gemini (Free Tier)', 'Gemini (இலவசம்)'))
                 : bi('Not set up — use Manual Entry', 'அமைக்கப்படவில்லை — கையால் பதிவு செய்யுங்கள்')),
             _fact('Google Drive', bridge == null
                 ? bi('Not connected', 'இணைக்கப்படவில்லை')
@@ -686,6 +776,33 @@ class _VoiceBridgeScreenState extends State<VoiceBridgeScreen> {
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Text(
                     bi('Gemini is not switched on in the bridge yet (GEMINI_ENABLED).', 'Bridge-இல் Gemini இன்னும் இயக்கப்படவில்லை (GEMINI_ENABLED).'),
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ),
+              SwitchListTile.adaptive(
+                key: const ValueKey('vimo-live-words-switch'),
+                title: Text(
+                  bi('Live words while I speak (test)', 'பேசும்போதே எழுத்து (சோதனை)'),
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                subtitle: Text(bi(
+                  'Words appear as you speak, and a full entry is understood sooner. Your speech goes straight from this phone to Google\'s free live speech service (the same Free Tier terms as above) with a short-lived pass from your bridge; the Gemini key never reaches the phone. VIMO still asks you to confirm every entry. Turn off any time to go back to sentence-by-sentence.',
+                  'நீங்கள் பேசும்போதே சொற்கள் தெரியும்; முழுப் பதிவு சீக்கிரம் புரியும். உங்கள் குரல் இந்த phone-இலிருந்து நேரடியாக Google-இன் இலவச live குரல் சேவைக்குச் செல்லும் (மேலே உள்ள அதே இலவச நிபந்தனைகள்); உங்கள் bridge தரும் குறுகிய நேர அனுமதியுடன் மட்டும் — Gemini key phone-க்கு வராது. ஒவ்வொரு பதிவையும் VIMO இப்போதும் உறுதி கேட்கும். எப்போது வேண்டுமானாலும் அணைத்தால், பழையபடி வாக்கியம் வாக்கியமாக வேலை செய்யும்.',
+                )),
+                value: voiceLiveWordsChosen() && VoiceDriveState.liveSwitch,
+                onChanged: _busy || !VoiceDriveState.liveSwitch || !vimoAiOn
+                    ? null
+                    : (v) async {
+                        await setSetting(voiceLiveWordsSetting, v);
+                        VoiceDiagnostics.log('live_words_choice', {'on': v});
+                        if (mounted) setState(() {});
+                      },
+              ),
+              if (!VoiceDriveState.liveSwitch && VoiceDriveState.connected && VoiceDriveState.geminiSwitch)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(
+                    bi('Live words are not switched on in the bridge yet (GEMINI_LIVE_ENABLED).', 'Bridge-இல் live எழுத்து இன்னும் இயக்கப்படவில்லை (GEMINI_LIVE_ENABLED).'),
                     style: const TextStyle(fontSize: 13),
                   ),
                 ),

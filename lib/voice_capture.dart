@@ -15,6 +15,13 @@
 /// * Microphone, speech-to-text and the spoken reply are separate: a missing
 ///   Tamil voice or speech service never blocks the microphone or the text
 ///   reply, and an unavailable speech-to-text service is reported as such.
+/// * Live words (VIMO Voice 2.0, behind the owner's switch): when [LiveWords]
+///   is enabled, the platform streams each sentence to a live speech-to-text
+///   link while it is spoken. Interim words go to [partials] for display
+///   only; only a sentence's final words reach [transcripts]. Each sentence
+///   is transcribed exactly once: live, or (if the link could not take any of
+///   its audio) by [speechToText]. A sentence whose audio left on a link that
+///   then failed is "missed" and asked again, never sent a second time.
 library;
 
 import 'dart:async';
@@ -126,7 +133,19 @@ class CapturedSpeech {
   final int generation;
   final Uint8List wav;
   final double seconds;
-  const CapturedSpeech(this.generation, this.wav, this.seconds);
+
+  /// The sentence's id within its generation (0 when not numbered).
+  final int utterance;
+
+  /// The sentence went to the live link: this WAV is only its clip.
+  final bool live;
+  const CapturedSpeech(
+    this.generation,
+    this.wav,
+    this.seconds, {
+    this.utterance = 0,
+    this.live = false,
+  });
 }
 
 /// Events from the platform capture.
@@ -157,6 +176,28 @@ class CaptureSpeechEvent extends CaptureEvent {
   CaptureSpeechEvent(this.speech) : super(speech.generation);
 }
 
+/// Live words for one sentence, or the live link's state.
+///
+/// [kind]: 'partial' (interim words, display only), 'final' (the sentence's
+/// words), 'unsent' (none of its audio left: transcribe its WAV instead),
+/// 'lost' (its audio left but no words came: ask again), 'empty' (nothing
+/// was said), 'state' ([state] is pending, connecting, open, closed, failed).
+class CaptureLiveEvent extends CaptureEvent {
+  final String kind;
+  final int utterance;
+  final String text;
+  final String? state;
+  final String? reason;
+  const CaptureLiveEvent(
+    super.generation,
+    this.kind, {
+    this.utterance = 0,
+    this.text = '',
+    this.state,
+    this.reason,
+  });
+}
+
 class CaptureDiagEvent extends CaptureEvent {
   final Map<String, Object?> details;
   const CaptureDiagEvent(super.generation, this.details);
@@ -181,7 +222,51 @@ abstract class CaptureBackend {
   /// Releases the microphone and every buffer.
   void stop(int generation, String reason);
 
+  /// Live words: sentences spoken from now on wait for a live link (call
+  /// right after [start], inside the tap).
+  void expectLive(int generation);
+
+  /// Opens the live link with a short-lived ticket from the bridge.
+  void connectLive(int generation, LiveTicket ticket);
+
+  /// No live link this time: waiting sentences go to [SpeechToTextService].
+  void cancelLive(int generation, String reason);
+
+  /// The words so far already make a full entry: end the sentence after a
+  /// shorter pause ([ms], clamped by the platform to a safe minimum).
+  void endSilence(int generation, int ms);
+
   Stream<CaptureEvent> get events;
+}
+
+/// A short-lived, one-use permission to stream to the live speech-to-text
+/// service, from the owner's bridge. Memory only; never logged or stored.
+class LiveTicket {
+  final String url;
+  final String token;
+
+  /// The exact setup the token is locked to (JSON).
+  final String setupJson;
+  const LiveTicket(this.url, this.token, this.setupJson);
+
+  @override
+  String toString() => 'LiveTicket(<redacted>)';
+}
+
+/// Why no live link could be made (the sentence path still works).
+class LiveUnavailable implements Exception {
+  final String code;
+  const LiveUnavailable(this.code);
+  @override
+  String toString() => 'LiveUnavailable($code)';
+}
+
+/// Live words while speaking. [enabled] is checked at each tap.
+abstract class LiveWords {
+  bool get enabled;
+
+  /// A fresh ticket for one live session. Throws [LiveUnavailable].
+  Future<LiveTicket> ticket({List<String> hints = const []});
 }
 
 class CaptureFailure implements Exception {
@@ -249,6 +334,8 @@ class VoiceCaptureController {
     required this.locale,
     this.hints = const [],
     this.log,
+    this.live,
+    this.keepClip,
     this.startTimeout = const Duration(seconds: 45),
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now {
@@ -263,6 +350,13 @@ class VoiceCaptureController {
   /// Redacted diagnostics: phases, codes and timings, never audio or text.
   final void Function(String type, Map<String, Object?> details)? log;
 
+  /// Live words while speaking (null or disabled: sentence by sentence).
+  LiveWords? live;
+
+  /// Receives each live sentence's final words with its audio (memory only),
+  /// so a confirmed entry can become a VIMO AI training sample.
+  final void Function(String text, Uint8List wav)? keepClip;
+
   /// How long the whole start (including an open permission prompt) may
   /// take before the screen offers to try again.
   final Duration startTimeout;
@@ -273,6 +367,18 @@ class VoiceCaptureController {
   final _transcripts = StreamController<String>.broadcast();
   final _levels = StreamController<double>.broadcast();
   final _missed = StreamController<CaptureError>.broadcast();
+  final _partials = StreamController<String>.broadcast();
+
+  /// Clips of live sentences waiting for their words, by sentence id.
+  final Map<int, CapturedSpeech> _liveClips = {};
+
+  /// Live links reopened in this generation after an idle close.
+  int _liveReopens = 0;
+  static const liveReopenLimit = 2;
+
+  /// Whether the live link of the current generation is wanted and alive.
+  String _liveState = 'off';
+  String get liveState => _liveState;
 
   /// Sentences in a row that could not be written down.
   int _missedInRow = 0;
@@ -311,6 +417,10 @@ class VoiceCaptureController {
 
   /// A sentence was heard but could not be written down; still listening.
   Stream<CaptureError> get missed => _missed.stream;
+
+  /// Interim words of the sentence being spoken (live words only). Display
+  /// only: never acted on.
+  Stream<String> get partials => _partials.stream;
 
   /// Whether [generation] is still the live session.
   bool isCurrent(int generation) =>
@@ -364,12 +474,49 @@ class VoiceCaptureController {
     final generation = ++_generation;
     _interruption = null;
     _missedInRow = 0;
+    _liveClips.clear();
+    _liveReopens = 0;
+    _liveState = 'off';
     _tapAt = _clock();
     _set(CapturePhase.connecting);
     // Synchronous: the platform opens the microphone inside this gesture.
     final started = backend.start(generation);
+    final wantLive = _liveEnabled();
+    if (wantLive) {
+      _liveState = 'pending';
+      backend.expectLive(generation);
+    }
     unawaited(_await(started, generation));
+    // The ticket comes while the microphone opens; speech waits for it.
+    if (wantLive) unawaited(_openLive(generation));
     return generation;
+  }
+
+  bool _liveEnabled() {
+    try {
+      return live?.enabled == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _openLive(int generation) async {
+    final source = live;
+    if (source == null) return;
+    final asked = _clock();
+    try {
+      final ticket = await source.ticket(hints: hints);
+      if (_disposed || generation != _generation) return;
+      _log('live_ticket', {'ms': _clock().difference(asked).inMilliseconds});
+      backend.connectLive(generation, ticket);
+    } catch (error) {
+      if (_disposed || generation != _generation) return;
+      final code = error is LiveUnavailable ? error.code : 'error';
+      _log('live_unavailable', {'error': code});
+      _liveState = 'off';
+      // Sentences already waiting go to the sentence path; nothing was sent.
+      backend.cancelLive(generation, code);
+    }
   }
 
   Future<void> _await(Future<void> started, int generation) async {
@@ -429,11 +576,121 @@ class VoiceCaptureController {
         break;
       case CaptureLevelEvent(:final level):
         if (_phase == CapturePhase.listening) _levels.add(level);
+      case CaptureSpeechEvent(:final speech) when speech.live:
+        _holdLiveClip(speech);
       case CaptureSpeechEvent(:final speech):
         unawaited(_transcribe(speech));
+      case CaptureLiveEvent():
+        _onLive(event);
       case CaptureDiagEvent(:final details):
         _log('capture_diag', details);
     }
+  }
+
+  /// A live sentence ended: keep its clip until its words arrive.
+  void _holdLiveClip(CapturedSpeech speech) {
+    if (!isCurrent(speech.generation)) return;
+    if (_phase != CapturePhase.listening && _phase != CapturePhase.processing) {
+      return;
+    }
+    while (_liveClips.length >= 6) {
+      _liveClips.remove(_liveClips.keys.first);
+    }
+    _liveClips[speech.utterance] = speech;
+    _set(CapturePhase.processing);
+  }
+
+  void _onLive(CaptureLiveEvent event) {
+    if (!isCurrent(event.generation)) return;
+    switch (event.kind) {
+      case 'state':
+        _liveState = event.state ?? _liveState;
+        _log('live_state', {
+          'state': _liveState,
+          if (event.reason != null) 'reason': event.reason,
+        });
+        if (_liveState == 'closed' &&
+            _liveReopens < liveReopenLimit &&
+            _liveEnabled()) {
+          // The link closed between sentences (time limit or idle): a new
+          // one-use ticket opens a new link; meanwhile sentences go batch.
+          _liveReopens++;
+          unawaited(_openLive(event.generation));
+        }
+      case 'partial':
+        if (_phase == CapturePhase.listening ||
+            _phase == CapturePhase.processing) {
+          final text = event.text.trim();
+          if (text.isNotEmpty) _partials.add(text);
+        }
+      case 'final':
+        final clip = _liveClips.remove(event.utterance);
+        final text = event.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+        _log('asr_done', {
+          'service': 'gemini-live',
+          'seconds': clip?.seconds,
+          'empty': text.isEmpty,
+        });
+        _missedInRow = 0;
+        _backToListening();
+        if (text.isEmpty) return;
+        if (clip != null) {
+          try {
+            keepClip?.call(text, clip.wav);
+          } catch (_) {}
+        }
+        _transcripts.add(text);
+      case 'empty':
+        _liveClips.remove(event.utterance);
+        _backToListening();
+      case 'unsent':
+        // None of it left the phone: the sentence path writes it down.
+        final clip = _liveClips.remove(event.utterance);
+        if (clip == null) {
+          _backToListening();
+          return;
+        }
+        if (_phase == CapturePhase.processing) _set(CapturePhase.listening);
+        unawaited(
+          _transcribe(CapturedSpeech(clip.generation, clip.wav, clip.seconds)),
+        );
+      case 'lost':
+        _liveClips.remove(event.utterance);
+        _log('asr_missed', {'error': 'live-lost', 'inRow': _missedInRow + 1});
+        _miss(event.generation, CaptureError.recognitionUnavailable);
+    }
+  }
+
+  void _backToListening() {
+    if (_phase == CapturePhase.processing &&
+        _inFlight == 0 &&
+        _liveClips.isEmpty) {
+      _set(CapturePhase.listening);
+    }
+  }
+
+  /// One sentence could not be written down: ask again, or stop after
+  /// [missedLimit] in a row.
+  void _miss(int generation, CaptureError error) {
+    _missedInRow++;
+    if (_missedInRow >= missedLimit) {
+      _missedInRow = 0;
+      backend.stop(generation, 'asr-${error.name}');
+      _generation++;
+      _set(CapturePhase.error, error: error);
+      return;
+    }
+    if (_phase == CapturePhase.processing && _inFlight <= 1) {
+      _set(CapturePhase.listening);
+    }
+    _missed.add(error);
+  }
+
+  /// The words so far already make a full entry: end this sentence after a
+  /// shorter pause (live words only; the platform keeps a safe minimum).
+  void quickEnd([int ms = 450]) {
+    if (_disposed || _phase != CapturePhase.listening) return;
+    backend.endSilence(_generation, ms);
   }
 
   Future<void> _transcribe(CapturedSpeech speech) async {
@@ -464,29 +721,20 @@ class VoiceCaptureController {
         'empty': text == null || text.trim().isEmpty,
       });
       _missedInRow = 0;
-      if (_phase == CapturePhase.processing && _inFlight <= 1) {
+      if (_phase == CapturePhase.processing &&
+          _inFlight <= 1 &&
+          _liveClips.isEmpty) {
         _set(CapturePhase.listening);
       }
       if (text != null && text.trim().isNotEmpty) _transcripts.add(text.trim());
     } on SpeechMissed catch (miss) {
       if (!isCurrent(generation)) return;
-      _missedInRow++;
       _log('asr_missed', {
         'error': miss.error.name,
-        'inRow': _missedInRow,
+        'inRow': _missedInRow + 1,
         'ms': _clock().difference(started).inMilliseconds,
       });
-      if (_missedInRow >= missedLimit) {
-        _missedInRow = 0;
-        backend.stop(generation, 'asr-${miss.error.name}');
-        _generation++;
-        _set(CapturePhase.error, error: miss.error);
-        return;
-      }
-      if (_phase == CapturePhase.processing && _inFlight <= 1) {
-        _set(CapturePhase.listening);
-      }
-      _missed.add(miss.error);
+      _miss(generation, miss.error);
     } on SpeechServiceFailure catch (failure) {
       if (!isCurrent(generation)) return;
       backend.stop(generation, 'asr-${failure.error.name}');
@@ -539,6 +787,8 @@ class VoiceCaptureController {
     final old = _generation;
     if (!fromPlatform) backend.stop(old, 'interrupt-${why.reason}');
     _generation++;
+    _liveClips.clear();
+    _liveState = 'off';
     _watchdog?.cancel();
     _interruption = why;
     _set(CapturePhase.interrupted);
@@ -549,6 +799,8 @@ class VoiceCaptureController {
     if (_disposed) return;
     backend.stop(_generation, reason);
     _generation++;
+    _liveClips.clear();
+    _liveState = 'off';
     _watchdog?.cancel();
     if (_phase != CapturePhase.idle) _set(CapturePhase.stopped);
   }
@@ -563,6 +815,7 @@ class VoiceCaptureController {
     await _transcripts.close();
     await _levels.close();
     await _missed.close();
+    await _partials.close();
   }
 }
 
@@ -607,6 +860,56 @@ class FakeCaptureBackend implements CaptureBackend {
     calls.add('stop:$generation:$reason');
     if (generation == openGeneration) openGeneration = null;
   }
+
+  /// The last live ticket handed over (tests check it is never logged).
+  LiveTicket? ticket;
+
+  @override
+  void expectLive(int generation) => calls.add('expectLive:$generation');
+
+  @override
+  void connectLive(int generation, LiveTicket ticket) {
+    calls.add('connectLive:$generation');
+    this.ticket = ticket;
+  }
+
+  @override
+  void cancelLive(int generation, String reason) =>
+      calls.add('cancelLive:$generation:$reason');
+
+  @override
+  void endSilence(int generation, int ms) =>
+      calls.add('endSilence:$generation:$ms');
+
+  /// Live words from the fake link.
+  void liveWords(
+    int generation,
+    String kind, {
+    int utt = 1,
+    String text = '',
+    String? state,
+  }) => emit(
+    CaptureLiveEvent(
+      generation,
+      kind,
+      utterance: utt,
+      text: text,
+      state: state,
+    ),
+  );
+
+  /// A live sentence ended: its clip arrives (words come separately).
+  void speakLive(int generation, int utt, [double seconds = 1.2]) => emit(
+    CaptureSpeechEvent(
+      CapturedSpeech(
+        generation,
+        Uint8List.fromList(List.filled(44, 0)),
+        seconds,
+        utterance: utt,
+        live: true,
+      ),
+    ),
+  );
 
   void ready() => pendingStart?.complete();
   void fail(String code) => pendingStart?.completeError(CaptureFailure(code));

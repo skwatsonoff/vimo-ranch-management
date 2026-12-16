@@ -18,6 +18,19 @@
 - **பின்னணியில் பதிவு இல்லை.** App-ஐ விட்டுச் சென்றாலோ அழைப்பு வந்தாலோ உடனே நிற்கும்; தானாக மீண்டும் தொடங்காது.
 - **கையால் பதிவு** எப்போதும் கிடைக்கும்.
 
+## VIMO Voice 2.0 — பேசும்போதே எழுத்து (சோதனை, இயல்பாக அணைந்திருக்கும்)
+
+```
+🎤 → 100 ms துண்டுகள் → Google live குரல் (ஒருமுறை token) → பேசும்போதே சொற்கள்
+   → முழுப் பதிவு சொன்னதும் 0.45 வினாடியில் முடிவு → அதே உறுதி → அதே சேமிப்பு
+```
+
+- Bridge-இல் `GEMINI_LIVE_ENABLED` + phone-இல் "பேசும்போதே எழுத்து (சோதனை)" — இரண்டும் இருந்தால் மட்டுமே இயங்கும்.
+- Token கிடைக்கவில்லை / இணைப்பு போனது → தானாகப் பழைய முறை. ஒரு வாக்கியம் ஒருமுறை மட்டுமே அனுப்பப்படும்.
+- பேசும்போது வரும் சொற்கள் **காட்ட மட்டுமே**; இறுதிச் சொற்கள் மட்டுமே பதிவுக்குச் செல்லும்.
+- ⚠️ தமிழ் இந்த model-இன் பட்டியலில் இல்லை — iPhone சோதனை அவசியம்.
+- ஆவணங்கள்: `docs/VIMO_VOICE_ARCHITECTURE_V2.md`, `VIMO_VOICE_SECURITY.md`, `VIMO_VOICE_OWNER_GUIDE_TAMIL.md`, `VIMO_VOICE_ROLLBACK.md`, `VIMO_VOICE_TEST_REPORT.md`, `VIMO_VOICE_PERFORMANCE_REPORT.md`, `VIMO_VOICE_RESEARCH.md`, `VIMO_VOICE_BASELINE_AUDIT.md`.
+
 ## பின்னணிக் கற்றல் (தானாக)
 
 - பால் பதிவை நீங்கள் உறுதிசெய்ததும், இவை உங்கள் தனிப்பட்ட Drive (**VIMO AI** folder) இல் சேமிக்கப்படும்:
@@ -62,7 +75,7 @@
 |---|---|
 | App | `flutter test` |
 | Bridge | `node tools/voice_bridge/bridge_test.cjs` |
-| Browser மைக் | `node test/js/vimo_mic_test.cjs`, `node test/js/capture_interop_test.cjs` |
+| Browser மைக் + live எழுத்து | `node test/js/vimo_mic_test.cjs`, `node test/js/capture_interop_test.cjs` (`dart` PATH-இல் வேண்டும்) |
 | பயிற்சிக் கருவிகள் | `python -m pytest -q tools/voice_training/tests` |
 
 **உண்மையான iPhone-இல் சோதனை இன்னும் பாக்கி.** அதை உரிமையாளர்தான் செய்ய வேண்டும்.

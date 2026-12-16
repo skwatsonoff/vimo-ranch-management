@@ -144,6 +144,17 @@ function makeWorld() {
           ? reply({candidates: [{content: {parts: [{text: w.geminiText}]}}]})
           : reply({}, w.geminiStatus);
       }
+      if (url === 'https://generativelanguage.googleapis.com/v1beta/auth_tokens') {
+        w.tokenCalls = (w.tokenCalls || 0) + 1;
+        w.tokenBodies = (w.tokenBodies || []).concat([options.payload]);
+        assert.equal(options.headers['x-goog-api-key'], 'server-only-key');
+        return w.tokenStatus && w.tokenStatus !== 200 ? reply({}, w.tokenStatus)
+          : reply({name: 'auth_tokens/ephemeral-' + w.tokenCalls + '-abcdef'});
+      }
+      if (url.endsWith('/models/gemini-transcribe-live-1')) {
+        w.liveModelChecks = (w.liveModelChecks || 0) + 1;
+        return w.liveModelOk === false ? reply({}, 404) : reply({supportedGenerationMethods: ['bidiGenerateContent']});
+      }
       if (url.includes('generativelanguage.googleapis.com/v1beta/models/')) {
         return w.modelOk ? reply({supportedGenerationMethods: ['generateContent']}) : reply({}, 404);
       }
@@ -554,6 +565,75 @@ check('consent stores and reports the separate Gemini voice choice', () => {
   const s = w.post({op: 'status'});
   assert.equal(s.consent.geminiVoice, true);
   assert.equal(s.consent.gemini, false);
+});
+
+const livePost = (w, over = {}) => w.post({op: 'live', request: undefined, geminiOptIn: undefined,
+  geminiVoiceOptIn: true, hints: ['லட்சுமி', 'Kanmani', '', 'x'.repeat(41)], ...over});
+
+check('live: one-use, short-lived token locked to transcription-only setup; key never returned', () => {
+  const w = makeWorld();
+  w.props.GEMINI_LIVE_ENABLED = 'true';
+  const r = JSON.parse(JSON.stringify(livePost(w)));
+  assert.equal(r.ok, true);
+  assert.equal(r.schema, 'vimo.live.v1');
+  assert.equal(r.token, 'auth_tokens/ephemeral-1-abcdef');
+  assert.ok(r.url.startsWith('wss://generativelanguage.googleapis.com/ws/'));
+  assert.ok(r.url.endsWith('BidiGenerateContentConstrained'));
+  assert.ok(!JSON.stringify(r).includes('server-only-key'));
+  assert.equal(r.setup.model, 'models/gemini-transcribe-live-1');
+  assert.deepEqual(r.setup.generationConfig, {responseModalities: ['TEXT']});
+  assert.deepEqual(r.setup.inputAudioTranscription, {languageCodes: [], customVocabulary: ['லட்சுமி', 'Kanmani']});
+  const sent = JSON.parse(w.tokenBodies[0]);
+  assert.equal(sent.uses, 1);
+  assert.deepEqual(sent.bidiGenerateContentSetup, r.setup);
+  const start = Date.parse(sent.newSessionExpireTime) - Date.now();
+  const end = Date.parse(sent.expireTime) - Date.now();
+  assert.ok(start > 0 && start <= 90 * 1000 + 50, 'session must start within 90 s');
+  assert.ok(end > start && end <= 10 * 60 * 1000, 'messages stop within 10 min');
+  assert.equal(w.geminiCalls, 0, 'no generateContent call');
+  assert.ok(Object.keys(w.props).some(k => k.startsWith('GEMINI_LIVE_COUNT_')));
+  assert.ok(!w.logs.join(' ').includes('ephemeral'), 'token never logged');
+  assert.equal(w.post({op: 'status'}).liveSwitch, true);
+});
+
+check('live: off by default; no opt-in, viewer, kill switch, billing or missing model → no token', () => {
+  let w = makeWorld();
+  assert.deepEqual(livePost(w), {error: 'off'});
+  assert.equal(w.post({op: 'status'}).liveSwitch, false);
+  const on = () => { const x = makeWorld(); x.props.GEMINI_LIVE_ENABLED = 'true'; return x; };
+  w = on(); assert.deepEqual(livePost(w, {geminiVoiceOptIn: false}), {error: 'consent'});
+  w = on(); w.member.role = 'Viewer'; assert.deepEqual(livePost(w), {error: 'access'});
+  w = on(); delete w.props.GEMINI_ENABLED; assert.deepEqual(livePost(w), {error: 'billing'});
+  assert.equal(w.post({op: 'status'}).liveSwitch, false, 'GEMINI_ENABLED is the master switch');
+  w = on(); w.billing = {billingEnabled: true}; assert.deepEqual(livePost(w), {error: 'billing'});
+  w = on(); w.billing = {billingEnabled: false, billingAccountName: 'billingAccounts/1'}; assert.deepEqual(livePost(w), {error: 'billing'});
+  w = on(); w.liveModelOk = false; assert.deepEqual(livePost(w), {error: 'unavailable'});
+  assert.equal(w.tokenCalls || 0, 0);
+  w = on(); w.member = null; assert.deepEqual(livePost(w), {error: 'access'});
+});
+
+check('live: own daily session quota; 429 is quota, 5xx busy, bad token reply refused', () => {
+  let w = makeWorld();
+  w.props.GEMINI_LIVE_ENABLED = 'true';
+  w.props.GEMINI_LIVE_RANCH_DAILY = '2';
+  assert.equal(livePost(w).ok, true);
+  assert.equal(livePost(w).ok, true);
+  assert.deepEqual(livePost(w), {error: 'quota'});
+  assert.equal(w.tokenCalls, 2);
+  w.geminiText = hearReply('ஒன்று');
+  assert.equal(hearPost(w).ok, true, 'sentence quota is separate');
+  for (const [status, error] of [[429, 'quota'], [500, 'overloaded'], [503, 'overloaded'], [400, 'unavailable']]) {
+    w = makeWorld(); w.props.GEMINI_LIVE_ENABLED = 'true'; w.tokenStatus = status;
+    assert.deepEqual(livePost(w), {error}, 'token HTTP ' + status);
+    assert.equal(w.tokenCalls, 1, 'never retried');
+  }
+});
+
+check('live: languages come only from a valid GEMINI_LIVE_LANGUAGES list', () => {
+  const w = makeWorld();
+  w.props.GEMINI_LIVE_ENABLED = 'true';
+  w.props.GEMINI_LIVE_LANGUAGES = 'ta-IN, en-IN, bad value, xx-yy-zz';
+  assert.deepEqual(livePost(w, {hints: []}).setup.inputAudioTranscription, {languageCodes: ['ta-IN', 'en-IN']});
 });
 
 for (const r of results) console.log(r.join(' | '));

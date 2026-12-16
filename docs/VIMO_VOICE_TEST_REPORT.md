@@ -1,0 +1,61 @@
+# VIMO Voice 2.0 — Test Report
+
+Environment: Linux container, Flutter 3.50.3 stable (Dart ≥ 3.13), Node 22, Chromium (Playwright). No iPhone.
+
+## Results
+
+| Suite | Before the change | After |
+|---|---|---|
+| `flutter test` (all) | 362 passed | **375 passed** (+13 new) |
+| `flutter analyze` | 54 infos, all pre-existing (deprecations, style) | 54, the same set; **none in changed files** |
+| `node test/js/vimo_mic_test.cjs` (real Chromium, fake mic) | 17 passed | **24 passed** (+7 new) |
+| `node test/js/capture_interop_test.cjs` (real Dart compiled to JS ↔ vimo_mic.js) | 7 passed | **8 passed** (+1 new) |
+| `node tools/voice_bridge/bridge_test.cjs` (Code.gs, fake Google) | 26 passed | **30 passed** (+4 new) |
+| `flutter build web --release` | — | ✅ built |
+
+Existing tests were changed only to add the new `live: false` field to the `held()` resource check, which asserts nothing is held after stop. No test was deleted, skipped or weakened.
+
+Flakiness: one new timing check (the endSilence clamp) was too strict on a busy CPU. It was rewritten to compare the two pauses (about 550 ms apart), not an absolute time. It then passed 3 runs in a row.
+
+## New checks
+
+**Bridge (`bridge_test.cjs`)**
+- The token is one-use, starts within 90 s, ends within 10 min, and is locked to `gemini-transcribe-live-1` with TEXT-only transcription. The key is never in the reply or the logs.
+- Off by default. Missing consent, viewer role, no `GEMINI_ENABLED`, billing on, a billing account linked, model unavailable, or not a member → no token and zero token calls.
+- Its own daily session quota. 429 means quota; 5xx means busy; never retried. A bad token reply is refused.
+- `GEMINI_LIVE_LANGUAGES` accepts only valid codes.
+
+**Browser (`vimo_mic_test.cjs`)**
+- Setup goes first. Audio is sent only after `setupComplete`, in 100 ms PCM16 chunks. Partials, then final words appended. The WAV is flagged as a live clip. Diagnostics carry no words. Nothing is sent after stop, and everything is released.
+- No ticket → the waiting sentence goes batch, and no socket is opened.
+- Link drops after audio left → that sentence is `lost`, the link `failed`, later sentences batch, and no final is invented.
+- No final in time → `lost`, then batch for the rest of the tap. Interim words are never used as final.
+- A bad ticket URL is refused without opening a socket.
+- While VIMO speaks (gate), nothing is sent and no result is produced.
+- A full entry ends the sentence about 550 ms sooner. The clamp is 450 ms.
+
+**Dart (`voice_live_words_test.dart`, `voice_capture_screen_test.dart`)**
+- The tap opens the mic first, `expectLive` happens in the same gesture, and the ticket is never logged.
+- Live off → exactly the old path.
+- Partials are display only. The final goes on once, with its clip, and duplicate finals are ignored.
+- No ticket → `cancelLive` → batch exactly once.
+- `lost` → asked again, never resent. Three in a row stop the session.
+- Stale generation events and late tickets are ignored.
+- An idle close reopens at most twice.
+- `quickEnd` works only while listening.
+- An empty sentence is silent.
+- The `BridgeLiveWords` reply is validated, and errors map to short codes.
+- **Real screen:** interim words show. Waiting long on interim words does nothing (no entry, no second transcription). A full entry triggers `endSilence:450`. The final words reach the normal dialogue, and the **existing duplicate guard** still asks ("ஏற்கனவே 5 லிட்டர் இருக்கு").
+
+**Interop (`capture_interop_test.cjs`)**
+- Real Dart ↔ real `vimo_mic.js` ↔ fake Google socket: Dart gets `partial:கண்மணி`, then exactly one final sentence and its clip. The sentence path is not used. The token is in the socket URL.
+
+## Status by category
+
+| | Items |
+|---|---|
+| **Verified** (automated) | Everything listed above |
+| **Implemented, not verified** | Against real Google: token creation shape, live session setup, Tamil/Tanglish accuracy, interim cumulative/delta semantics, latency on iPhone Safari and the Home Screen app, Bluetooth/phone-call interruptions with live words on |
+| **Blocked** | Real-device tests and real-API tests: no iPhone and no key in this environment (owner action) |
+| **Not built** (future) | Provisional cow/litres preview under the live words; on-device VIMO model; automatic `gemini-4-live` trial |
+| **Failed** | None |

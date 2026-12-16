@@ -30,6 +30,23 @@ class EchoAsr implements SpeechToTextService {
   }
 }
 
+/// Live words in the probe: on only when the page sets probeLiveOn = true.
+@JS('probeLiveOn')
+external bool? get _probeLiveOn;
+
+class ProbeLive implements LiveWords {
+  @override
+  bool get enabled => _probeLiveOn == true;
+  @override
+  Future<LiveTicket> ticket({
+    List<String> hints = const [],
+  }) async => const LiveTicket(
+    'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
+    'probe-token',
+    '{"model":"models/gemini-transcribe-live-1"}',
+  );
+}
+
 @JS('probeStart')
 external set _probeStart(JSFunction f);
 @JS('probeInterrupt')
@@ -44,6 +61,8 @@ void main() {
     backend: backend,
     speechToText: asr,
     locale: 'ta-IN',
+    live: ProbeLive(),
+    keepClip: (text, wav) => probeLog('clip:${wav.length > 44}'),
   );
   controller.phases.listen(
     (p) => probeLog(
@@ -51,6 +70,8 @@ void main() {
     ),
   );
   controller.transcripts.listen((t) => probeLog('text:$t'));
+  controller.partials.listen((t) => probeLog('partial:$t'));
+  controller.missed.listen((e) => probeLog('missed:${e.name}'));
   _probeStart = (() {
     probeLog('gen:${controller.startFromTap()}');
   }).toJS;

@@ -49,7 +49,7 @@ function utteranceWav() {
   await check('JS interruption reaches Dart: interrupted with reason, mic released', async () => {
     await p.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); });
     await p.waitForFunction(() => lines.includes('phase:interrupted:hidden'), null, { timeout: 4000 });
-    assert.deepEqual(JSON.parse(await p.evaluate(() => vimoMic.held())), { stream: false, context: false, node: false, buffered: 0, screen: false });
+    assert.deepEqual(JSON.parse(await p.evaluate(() => vimoMic.held())), { stream: false, context: false, node: false, buffered: 0, screen: false, live: false });
   });
   await check('start while still hidden is refused (interruption still observable)', async () => {
     await p.evaluate(() => probeStart());
@@ -65,6 +65,33 @@ function utteranceWav() {
     await p.evaluate(() => probeInterrupt());
     await p.waitForFunction(() => lines.includes('phase:interrupted:lifecycle-paused'), null, { timeout: 4000 });
     assert.equal(JSON.parse(await p.evaluate(() => vimoMic.held())).stream, false);
+  });
+  await check('live words: Dart gets interim words and one final sentence; the sentence path is not used', async () => {
+    const q = await ctx.newPage();
+    await q.addInitScript(() => {
+      window.probeLiveOn = true;
+      window.WebSocket = class {
+        constructor(url) { this.url = url; this.readyState = 0; this.bufferedAmount = 0; window.wsUrl = url; setTimeout(() => { this.readyState = 1; this.onopen(); }, 20); }
+        reply(o) { this.onmessage({ data: JSON.stringify(o) }); }
+        send(t) {
+          const m = JSON.parse(t);
+          if (m.setup) setTimeout(() => this.reply({ setupComplete: {} }), 20);
+          else if (m.realtimeInput && m.realtimeInput.audio) this.reply({ serverContent: { interimInputTranscription: { text: 'கண்மணி' } } });
+          else if (m.realtimeInput && m.realtimeInput.audioStreamEnd) setTimeout(() => this.reply({ serverContent: { inputTranscription: { text: 'கண்மணி அஞ்சு லிட்டர்' } } }), 50);
+        }
+        close() { this.readyState = 3; }
+      };
+    });
+    await q.goto(`http://localhost:${server.address().port}/`);
+    await q.waitForFunction(() => lines.includes('supported:true'));
+    await q.evaluate(() => probeStart());
+    await q.waitForFunction(() => lines.includes('text:கண்மணி அஞ்சு லிட்டர்'), null, { timeout: 12000 });
+    const l = await q.evaluate(() => lines);
+    assert.ok(l.includes('partial:கண்மணி'), l.join(' '));
+    assert.ok(l.includes('clip:true'), 'the sentence audio is kept for learning');
+    assert.ok(!l.some((x) => x.startsWith('text:heard RIFF')), 'never also sent to the sentence path');
+    assert.ok((await q.evaluate(() => wsUrl)).endsWith('?access_token=probe-token'));
+    await q.close();
   });
   await check('permission refused maps to CaptureError.denied in Dart', async () => {
     const q = await ctx.newPage();
