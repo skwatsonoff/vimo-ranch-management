@@ -360,19 +360,22 @@ void main() {
     WidgetTester tester,
     FakeMicBackend mic, {
     List<String>? spoken,
+    List<String> cows = const ['Maina'],
   }) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.runAsync(
-      () => Hive.box('animals').add({
-        'type': 'cow',
-        'name': 'Maina',
-        'status': 'Active',
-        'gender': 'Female',
-      }),
-    );
+    for (final cow in cows) {
+      await tester.runAsync(
+        () => Hive.box('animals').add({
+          'type': 'cow',
+          'name': cow,
+          'status': 'Active',
+          'gender': 'Female',
+        }),
+      );
+    }
     final speech = sharedSpeech..listens = 0;
     SpeechToTextPlatform.instance = speech;
     MicPermission.backend = mic;
@@ -401,6 +404,152 @@ void main() {
     await tester.pump(const Duration(seconds: 15));
     await drainHive(tester);
   }
+
+  testWidgets(
+    'which cow: the name as registered, "first", "ரெண்டாவது" or "1" answers',
+    (tester) async {
+      final spoken = <String>[];
+      // Two cows that sound the same: one written in Tamil, one in English.
+      final speech = await openVoice(
+        tester,
+        FakeMicBackend(statuses: [MicAccess.granted]),
+        spoken: spoken,
+        cows: ['செவ்வாள', 'Chevala'],
+      );
+      Future<void> settle() async {
+        for (int i = 0; i < 12; i++) {
+          await tester.pump(const Duration(milliseconds: 250));
+          expect(tester.takeException(), isNull);
+        }
+      }
+
+      Future<void> say(String words) async {
+        speech.hear(words);
+        await settle();
+      }
+
+      await say('ஹே விமோ');
+      // Names the ear cannot tell apart are asked by place.
+      const byPlace =
+          'முதல் செவ்வாளவா, ரெண்டாவது செவலாவா? '
+          '"முதல்" இல்ல "ரெண்டாவது"னு சொல்லுங்க.';
+
+      // The owner's screenshot: the exact name used to be asked again, forever.
+      await say('மொத மொத மாடு செவ்வாளை');
+      expect(spoken.last, byPlace);
+      expect(find.text('1 · செவ்வாள'), findsOneWidget);
+      expect(find.textContaining('2 · '), findsOneWidget);
+      await say('செவ்வாள');
+      expect(spoken.last, 'செவ்வாளவுக்கு எத்தனை லிட்டர்?');
+      await say('5');
+      expect(spoken.last, 'செவ்வாளவுக்கு 5 லிட்டர். சேர்க்கவா?');
+      await say('ஆமா');
+      expect(spoken.last, 'செவ்வாளவுக்கு 5 லிட்டர் சேர்த்தேன்.');
+
+      // "ரெண்டாவது" picks the second cow offered, with its amount.
+      await say('சேவலா 3 லிட்டர்');
+      expect(spoken.last, byPlace);
+      await say('ரெண்டாவது');
+      expect(spoken.last, 'செவலாவுக்கு 3 லிட்டர். சேர்க்கவா?');
+      await say('ஆமா');
+      expect(spoken.last, 'செவலாவுக்கு 3 லிட்டர் சேர்த்தேன்.');
+
+      // Not picked: asked again by place; then "first one" answers.
+      await say('சேவலா 4 லிட்டர்');
+      expect(spoken.last, byPlace);
+      await say('சேவலா');
+      expect(spoken.last, byPlace);
+      await say('first one');
+      expect(spoken.last, contains('இன்னும் 4 லிட்டர் சேர்க்கவா?'));
+      expect(spoken.last, startsWith('செவ்வாளவுக்கு'));
+      await say('ஆமா');
+      expect(spoken.last, 'செவ்வாளவுக்கு 4 லிட்டர் சேர்த்தேன்.');
+
+      // A bare number picks by place; "ரெண்டு லிட்டர்" stays an amount.
+      await say('சேவலா');
+      expect(spoken.last, byPlace);
+      await say('ரெண்டு லிட்டர்');
+      expect(spoken.last, byPlace);
+      await say('2');
+      expect(spoken.last, contains('இன்னும் 2 லிட்டர் சேர்க்கவா?'));
+      expect(spoken.last, startsWith('செவலாவுக்கு'));
+      await say('ஆமா');
+      expect(spoken.last, 'செவலாவுக்கு 2 லிட்டர் சேர்த்தேன்.');
+
+      await say('பால் கறந்து முடிச்சிட்டேன்');
+      expect(spoken.last, contains('மொத்தம் 2 மாட்டுக்கு 14 லிட்டர்'));
+      expect(find.text('14 L'), findsWidgets);
+
+      // Saved to the right cows, nothing to the cow that was not picked.
+      await tester.runAsync(() => tester.tap(find.text('சேமி')));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const ValueKey('milk-session-Morning')));
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      });
+      await settle();
+      final rows = Hive.box('milk_records').values.map(asMap).toList();
+      final totals = <Object?, num>{};
+      for (final row in rows) {
+        totals[row['cow']] =
+            (totals[row['cow']] ?? 0) + (row['quantity'] as num);
+      }
+      expect(rows, hasLength(4));
+      expect(totals, {'செவ்வாள': 9, 'Chevala': 5});
+
+      await closeVoice(tester);
+    },
+  );
+
+  testWidgets('names that only sound close: asked by name, then by place', (
+    tester,
+  ) async {
+    final spoken = <String>[];
+    final speech = await openVoice(
+      tester,
+      FakeMicBackend(statuses: [MicAccess.granted]),
+      spoken: spoken,
+      cows: ['Sevvalai', 'Sevvala'],
+    );
+    Future<void> say(String words) async {
+      speech.hear(words);
+      for (int i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(tester.takeException(), isNull);
+      }
+    }
+
+    await say('ஹே விமோ');
+    await say('Sevvalai 3 litre');
+    expect(spoken.last, 'செவ்வலையா செவ்வலாவா?');
+    await say('sevalay');
+    expect(
+      spoken.last,
+      'முதல் செவ்வலையா, ரெண்டாவது செவ்வலாவா? '
+      '"முதல்" இல்ல "ரெண்டாவது"னு சொல்லுங்க.',
+    );
+    expect(find.text('1 · செவ்வலை'), findsOneWidget);
+    await say('1');
+    expect(spoken.last, 'செவ்வலைக்கு 3 லிட்டர். சேர்க்கவா?');
+    await say('ஆமா');
+    expect(spoken.last, 'செவ்வலைக்கு 3 லிட்டர் சேர்த்தேன்.');
+
+    await say('முடிஞ்சது');
+    await tester.runAsync(() => tester.tap(find.text('சேமி')));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('milk-session-Morning')));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    });
+    await say('');
+    final rows = Hive.box('milk_records').values.map(asMap).toList();
+    expect(
+      [for (final row in rows) (row['cow'], row['quantity'])],
+      [('Sevvalai', 3)],
+    );
+
+    await closeVoice(tester);
+  });
 
   testWidgets('after a permission error, tapping the mic asks again', (
     tester,

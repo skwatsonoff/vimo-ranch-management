@@ -379,6 +379,9 @@ class _Pending {
   double? litres;
   bool cowSure = false;
   List<String> choices = const [];
+
+  /// The choices VIMO last asked about: asked again, it numbers them.
+  String? askedChoices;
   List<double> quantities = const [];
   bool needsConfirmation = false;
   String? session;
@@ -1641,6 +1644,32 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     final typed = typedSession != null;
     final heard = [for (final a in alternatives) typed ? a : voiceRewrite(a)];
     final aliases = cowNameAliases();
+    // "செவ்வாள", "first one", "ரெண்டாவது", "2": the answer to the question.
+    if (_phase == _VoicePhase.askCow &&
+        pending != null &&
+        pending.choices.length > 1) {
+      final pick = pickOfferedCow(
+        heard.first,
+        pending.choices,
+        aliases: aliases,
+      );
+      // "வேண்டாம்" or "முடிஞ்சது" still drops or finishes.
+      if (pick != null && !pick.command.cancel && !pick.command.finish) {
+        VoiceDiagnostics.log('cow_choice', {
+          'how': pick.how,
+          'index': pick.index,
+          'of': pending.choices.length,
+        });
+        if (typed) {
+          _sleep?.cancel();
+        } else {
+          _armSleep();
+        }
+        _line(_LineKind.me, pick.command.text);
+        _process(pick.command, selectedSession: typedSession);
+        return;
+      }
+    }
     final command = bestVoiceCommand(heard, cows, aliases: aliases);
     if (pending == null &&
         (typed || _phase != _VoicePhase.sleeping || command.wake)) {
@@ -2077,13 +2106,17 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     }
     if (pending.choices.length > 1 && !pending.cowSure) {
       setState(() => _phase = _VoicePhase.askCow);
-      final names = pending.choices.map(_name).toList();
+      final key = pending.choices.join('\u0000');
+      // Asked before, or names that sound the same ("செவ்வாள", "Chevala"):
+      // by place, which the ear can tell apart.
+      final keys = pending.choices.map(phoneticKey).toSet();
+      final again =
+          pending.askedChoices == key || keys.length < pending.choices.length;
+      pending.askedChoices = key;
       _say(
-        _Say(
-          '${names.map(tamilQuestion).join(' ')}?',
-          '${pending.choices.join(' illa ')}?',
-          '${pending.choices.join(' or ')}?',
-        ),
+        again
+            ? _whichCowByPlace(pending.choices)
+            : _whichCow(pending.choices),
       );
       return;
     }
@@ -2102,6 +2135,32 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       return;
     }
     _commit();
+  }
+
+  /// "செவ்வாளா Chevalaவா?"
+  _Say _whichCow(List<String> choices) {
+    final names = choices.map(_name).toList();
+    return _Say(
+      '${names.map(tamilQuestion).join(' ')}?',
+      '${choices.join(' illa ')}?',
+      '${choices.join(' or ')}?',
+    );
+  }
+
+  /// Asked again: the cows by place, so "first" or "1" is enough to answer.
+  _Say _whichCowByPlace(List<String> choices) {
+    const ta = ['முதல்', 'ரெண்டாவது', 'மூணாவது'];
+    const en = ['First', 'second', 'third'];
+    final n = choices.length.clamp(2, 3);
+    final names = choices.map(_name).toList();
+    return _Say(
+      '${[for (int i = 0; i < n; i++) '${ta[i]} ${tamilQuestion(names[i])}'].join(', ')}? '
+          '"முதல்" இல்ல "${ta[n - 1]}"னு சொல்லுங்க.',
+      '${[for (int i = 0; i < n; i++) '${en[i]} ${choices[i]}-aa'].join(', ')}? '
+          '"First" illa "${en[n - 1]}"-nu sollunga.',
+      '${[for (int i = 0; i < n; i++) '${en[i]} ${choices[i]}'].join(', or ')}? '
+          'Say "first" or "${en[n - 1]}".',
+    );
   }
 
   double _sessionTotal(String cow) {
@@ -3155,11 +3214,16 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       padding: const EdgeInsets.symmetric(horizontal: Space.s16),
       child: Row(
         children: [
-          for (final cow in cows)
+          for (final (place, cow) in cows.indexed)
             Padding(
               padding: const EdgeInsets.only(right: Space.s8),
               child: ActionChip(
-                label: Text(_name(cow)),
+                // Numbered when VIMO offers a few: "1 · செவ்வாள".
+                label: Text(
+                  pending.choices.length > 1 && cows.length <= 3
+                      ? '${place + 1} · ${_name(cow)}'
+                      : _name(cow),
+                ),
                 onPressed: () {
                   // A tap on the name is as sure as it gets.
                   pending.cow = cow;
