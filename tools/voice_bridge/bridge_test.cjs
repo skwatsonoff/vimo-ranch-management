@@ -636,6 +636,25 @@ check('live: languages come only from a valid GEMINI_LIVE_LANGUAGES list', () =>
   assert.deepEqual(livePost(w, {hints: []}).setup.inputAudioTranscription, {languageCodes: ['ta-IN', 'en-IN']});
 });
 
+check('checkLiveSetup: reports each live check, never logs the key or the token', () => {
+  let w = makeWorld();
+  w.props.GEMINI_LIVE_ENABLED = 'true';
+  assert.equal(w.runtime.checkLiveSetup(), true);
+  const log = w.logs.join('\n');
+  assert.ok(log.includes('READY: live words'));
+  assert.ok(!log.includes('server-only-key') && !log.includes('ephemeral'), 'no key, no token in the log');
+  assert.equal(JSON.parse(w.tokenBodies[0]).uses, 1);
+  w = makeWorld();
+  w.props.GEMINI_LIVE_ENABLED = 'true';
+  w.liveModelOk = false;
+  w.tokenStatus = 400;
+  assert.equal(w.runtime.checkLiveSetup(), false);
+  assert.ok(w.logs.some(l => l.startsWith('FIX') && l.includes('live streaming')));
+  assert.ok(w.logs.some(l => l.startsWith('FIX') && l.includes('HTTP 400')));
+  w = makeWorld();
+  assert.equal(w.runtime.checkLiveSetup(), false, 'switch off');
+});
+
 for (const r of results) console.log(r.join(' | '));
 const failed = results.filter(r => r[0] === 'FAIL').length;
 console.log(`voice bridge: ${results.length - failed} passed, ${failed} failed`);

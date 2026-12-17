@@ -1029,3 +1029,41 @@ function liveTicket(who, body) {
     seconds: LIVE_SESSION_SECONDS,
   };
 }
+
+// Run from the editor after adding GEMINI_LIVE_ENABLED. Checks the live
+// model and asks Google for ONE test token: it is never logged or used and
+// expires within two minutes. No audio, no transcription, no cost.
+function checkLiveSetup() {
+  let good = true;
+  const say = (ok, text) => { good = good && ok; console.log((ok ? 'OK   ' : 'FIX  ') + text); };
+  say(prop('GEMINI_LIVE_ENABLED') === 'true', 'GEMINI_LIVE_ENABLED is "true"');
+  const key = freeGeminiKey();
+  say(!!key, 'The free Gemini key passes every check (if not, run checkGeminiSetup)');
+  if (!key) { console.log('NOT READY: fix the FIX line above, then run again.'); return false; }
+  const listed = fetchJson(GEMINI_ENDPOINT + GEMINI_LIVE_MODEL, {headers: {'x-goog-api-key': key}});
+  const methods = (listed.data && listed.data.supportedGenerationMethods) || [];
+  say(methods.includes('bidiGenerateContent'), GEMINI_LIVE_MODEL + ' is available for live streaming (HTTP ' +
+    listed.status + ')' + (methods.length ? '. Methods: ' + methods.join(', ') : ''));
+  const now = Date.now();
+  const reply = UrlFetchApp.fetch(GEMINI_TOKEN_ENDPOINT, {
+    method: 'post',
+    muteHttpExceptions: true,
+    headers: {'x-goog-api-key': key},
+    contentType: 'application/json',
+    payload: JSON.stringify({
+      uses: 1,
+      newSessionExpireTime: new Date(now + 60 * 1000).toISOString(),
+      expireTime: new Date(now + 120 * 1000).toISOString(),
+      bidiGenerateContentSetup: liveSetup(['VIMO']),
+    }),
+  });
+  const status = reply.getResponseCode();
+  let made = null;
+  try { made = JSON.parse(reply.getContentText()); } catch (_) {}
+  const issued = status === 200 && !!made && typeof made.name === 'string' && made.name.length > 10;
+  // Google's own error text only (it never contains the key or a token).
+  const why = !issued && made && made.error && made.error.message ? ': ' + String(made.error.message).slice(0, 300) : '';
+  say(issued, 'Google issued a one-use live token (HTTP ' + status + ')' + why);
+  console.log(good ? 'READY: live words can be switched on in the app.' : 'NOT READY: send the FIX line to Claude.');
+  return good;
+}
