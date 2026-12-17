@@ -30,7 +30,7 @@ All `ai.google.dev/gemini-api/docs/*` links now redirect (301) to `aistudio.goog
 ### Facts that are a real risk
 
 1. **Tamil is not in `gemini-transcribe-live-1`'s language table.** The neighbouring rows are Tajik, Telugu and Thai. The page says the table is "including the following" (so it may not be complete) and that auto-detect covers code-switching. **Nobody can promise Tamil quality from the documentation.** It must be tried on the owner's iPhone. This is the main reason the feature ships **switched off**.
-2. The token docs disagree on the lock field: the REST example puts `bidiGenerateContentSetup` at the top level, the resource page describes a `config` union. A proto `oneof` is flattened in JSON, so the top level is the correct REST shape. Still, it has **not been tested against Google** here (there is no key in this environment). If Google rejects it, the bridge returns `unavailable` and the app silently keeps the sentence path.
+2. The token docs disagree on the lock field: the REST example puts `bidiGenerateContentSetup` at the top level, the resource page describes a `config` union. A proto `oneof` is flattened in JSON, so the top level is the correct REST shape. **Confirmed on 2026-12-17** on the owner's bridge (`checkLiveSetup`): Google accepted this shape and issued a token (HTTP 200), and the model lists `bidiGenerateContent`.
 3. Whether interim text is cumulative or a delta is not stated. VIMO treats it as the current hypothesis (replace). The diagnostics record `interimGrowth` and `interimReplace` per sentence so the first iPhone test shows which it is.
 
 ## 2. Provider comparison

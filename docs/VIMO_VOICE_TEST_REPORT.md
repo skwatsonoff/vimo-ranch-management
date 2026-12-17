@@ -55,7 +55,8 @@ Flakiness: one new timing check (the endSilence clamp) was too strict on a busy 
 | | Items |
 |---|---|
 | **Verified** (automated) | Everything listed above |
-| **Implemented, not verified** | Against real Google: token creation shape, live session setup, Tamil/Tanglish accuracy, interim cumulative/delta semantics, latency on iPhone Safari and the Home Screen app, Bluetooth/phone-call interruptions with live words on |
+| **Verified on the owner's real bridge (2026-12-17, `checkLiveSetup`)** | `gemini-transcribe-live-1` lists `bidiGenerateContent` for the owner's free key (HTTP 200); Google issued a one-use token with the top-level `bidiGenerateContentSetup` lock (HTTP 200); billing off; GEMINI_LIVE_ENABLED on |
+| **Implemented, not verified** | Against real Google: live session setup over the WebSocket, Tamil/Tanglish accuracy, interim cumulative/delta semantics, latency on iPhone Safari and the Home Screen app, Bluetooth/phone-call interruptions with live words on |
 | **Blocked** | Real-device tests and real-API tests: no iPhone and no key in this environment (owner action) |
 | **Not built** (future) | Provisional cow/litres preview under the live words; on-device VIMO model; automatic `gemini-4-live` trial |
 | **Failed** | None |
