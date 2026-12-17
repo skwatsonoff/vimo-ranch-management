@@ -6,7 +6,7 @@ Environment: Linux container, Flutter 3.50.3 stable (Dart ≥ 3.13), Node 22, Ch
 
 | Suite | Before the change | After |
 |---|---|---|
-| `flutter test` (all) | 362 passed | **375 passed** (+13 new) |
+| `flutter test` (all) | 362 passed | **382 passed** (+13 live words, +7 "which cow" answers) |
 | `flutter analyze` | 54 infos, all pre-existing (deprecations, style) | 54, the same set; **none in changed files** |
 | `node test/js/vimo_mic_test.cjs` (real Chromium, fake mic) | 17 passed | **24 passed** (+7 new) |
 | `node test/js/capture_interop_test.cjs` (real Dart compiled to JS ↔ vimo_mic.js) | 7 passed | **8 passed** (+1 new) |
@@ -46,6 +46,13 @@ Flakiness: one new timing check (the endSilence clamp) was too strict on a busy 
 - An empty sentence is silent.
 - The `BridgeLiveWords` reply is validated, and errors map to short codes.
 - **Real screen:** interim words show. Waiting long on interim words does nothing (no entry, no second transcription). A full entry triggers `endSilence:450`. The final words reach the normal dialogue, and the **existing duplicate guard** still asks ("ஏற்கனவே 5 லிட்டர் இருக்கு").
+
+**"Which cow?" answers (`voice_parser_test.dart`, `voice_milk_test.dart`)** (after the owner's screenshot: "செவ்வாள" was asked again forever, because the ranch also has "Chevala", which sounds the same)
+- The name said exactly as registered, or echoed ("செவ்வாளா", "செவ்வாள் தான்"), picks that cow over its sound-alike twin. It picks only as the answer to VIMO's question. A first sentence with such a name is still asked.
+- Ordinals pick by place: first / first one / முதல் / முதலாவது / ஃபர்ஸ்ட் / 1st, second / ரெண்டாவது / இரண்டாவது / செகண்ட் / 2nd, மூணாவது / third, கடைசி / last. An amount said with it is kept ("the first one 5 litres").
+- A bare number picks ("1", "ஒன்னு", "2", "ரெண்டு"). A number with a unit ("ரெண்டு லிட்டர்") stays an amount. A number past the list, two places at once, or both names → asked again.
+- Names that sound the same, or a question already asked once → asked by place ("முதல் …வா, ரெண்டாவது …வா?"). The chips are numbered "1 · …".
+- **Real screen, end to end:** the screenshot sentence → by-place question → "செவ்வாள" → litres → yes. "ரெண்டாவது", "first one" and "2" each go to the right cow, and the existing duplicate guard still asks. Saved rows: செவ்வாள 5+4, Chevala 3+2, and nothing else.
 
 **Interop (`capture_interop_test.cjs`)**
 - Real Dart ↔ real `vimo_mic.js` ↔ fake Google socket: Dart gets `partial:கண்மணி`, then exactly one final sentence and its clip. The sentence path is not used. The token is in the socket URL.

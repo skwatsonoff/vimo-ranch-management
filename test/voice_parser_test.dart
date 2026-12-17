@@ -250,4 +250,105 @@ void main() {
     expect(c.cow?.name, 'Red');
     expect(c.litres, 4);
   });
+
+  group('answering "which cow?"', () {
+    const twins = ['செவ்வாள', 'Chevala'];
+    String? pick(String text, [List<String> choices = twins]) =>
+        pickOfferedCow(text, choices)?.cow;
+
+    test('the name as registered beats its sound-alike twin', () {
+      // Both score as the same sound, so a plain parse must keep asking...
+      final plain = parseVoiceCommand('செவ்வாள', twins);
+      expect(plain.closeCows, containsAll(twins));
+      // ...but as the answer to the question, the written name decides.
+      expect(pick('செவ்வாள'), 'செவ்வாள');
+      expect(pick('Chevala'), 'Chevala');
+      expect(pick('செவ்வாளா'), 'செவ்வாள');
+      expect(pick('செவ்வாளவா'), 'செவ்வாள');
+      expect(pick('செவ்வாள் தான்'), 'செவ்வாள');
+      expect(pick('மொத மொத மாடு செவ்வாளை'), 'செவ்வாள');
+      final answer = pickOfferedCow('செவ்வாள', twins)!;
+      expect(answer.how, 'name');
+      expect(answer.command.cowIsSure, isTrue);
+      expect(answer.command.text, 'செவ்வாள');
+    });
+
+    test('an ordinal picks by place, in Tamil, English and Tanglish', () {
+      for (final first in [
+        'first',
+        'first one',
+        'the first one',
+        'ஃபர்ஸ்ட்',
+        'ஃபஸ்ட்',
+        'முதல்',
+        'முதல் மாடு',
+        'முதலாவது',
+        'மொதல்ல சொன்னது',
+        'ஒன்னாவது',
+        '1st',
+        'ஆமா முதல் ஒன்னு',
+      ]) {
+        expect(pick(first), 'செவ்வாள', reason: first);
+      }
+      for (final second in [
+        'second',
+        'second one',
+        'செகண்ட்',
+        'ரெண்டாவது',
+        'இரண்டாவது',
+        'ரெண்டாம் மாடு',
+        '2nd',
+        'கடைசி',
+        'last one',
+        'vimo second',
+      ]) {
+        expect(pick(second), 'Chevala', reason: second);
+      }
+      expect(pick('மூணாவது', ['A1', 'Maina', 'Meena']), 'Meena');
+      expect(pick('third'), isNull, reason: 'only two were offered');
+      expect(pick('first second'), isNull, reason: 'two places at once');
+    });
+
+    test('an ordinal keeps the amount said with it', () {
+      final a = pickOfferedCow('the first one 5 litres', twins)!;
+      expect((a.cow, a.how, a.command.litres), ('செவ்வாள', 'ordinal', 5.0));
+      final b = pickOfferedCow('ரெண்டாவது மாடு நாலு லிட்டர்', twins)!;
+      expect((b.cow, b.command.litres), ('Chevala', 4.0));
+      expect(b.command.cowIsSure, isTrue);
+    });
+
+    test('a bare number picks; a number with a unit is an amount', () {
+      expect(pick('1'), 'செவ்வாள');
+      expect(pick('2'), 'Chevala');
+      expect(pick('ஒன்னு'), 'செவ்வாள');
+      expect(pick('ரெண்டு'), 'Chevala');
+      expect(pick('two'), 'Chevala');
+      expect(pickOfferedCow('2', twins)!.command.litres, isNull);
+      expect(pick('ரெண்டு லிட்டர்'), isNull);
+      expect(pick('2 litre'), isNull);
+      expect(pick('3'), isNull, reason: 'only two were offered');
+      expect(pick('2.5'), isNull);
+      expect(pick('1 2'), isNull);
+    });
+
+    test('nothing that picks: VIMO asks again', () {
+      expect(pick('சேவலா'), isNull);
+      expect(pick('இன்னைக்கு மழை'), isNull);
+      expect(pick(''), isNull);
+      expect(pick('செவ்வாள', ['செவ்வாள']), isNull, reason: 'nothing asked');
+      // Both names said: still a question.
+      expect(pick('செவ்வாள Chevala'), isNull);
+      // A Tamil alias of the English cow counts as its written name.
+      expect(
+        pickOfferedCow(
+          'செவலா',
+          twins,
+          aliases: {
+            'Chevala': ['செவலா'],
+          },
+        )?.cow,
+        'Chevala',
+      );
+    });
+  });
 }

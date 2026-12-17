@@ -1388,3 +1388,249 @@ VoiceCommand bestVoiceCommand(
   }
   return best ?? parseVoiceCommand('', cows);
 }
+
+// --- answering "which cow?" -------------------------------------------------------
+
+/// The answer to "செவ்வாளா Chevalaவா?": the offered cow the words pick.
+class OfferedCowPick {
+  /// The chosen cow, as registered.
+  final String cow;
+
+  /// Its place among the offered cows, from 0.
+  final int index;
+
+  /// How it was picked: 'name' (said exactly as registered), 'ordinal'
+  /// ("first", "ரெண்டாவது", "last") or 'number' (a bare "1" or "ரெண்டு").
+  final String how;
+
+  /// The sentence read with only that cow possible: the cow is sure, and a
+  /// quantity said with it ("first one, 5 litres") is kept.
+  final VoiceCommand command;
+
+  const OfferedCowPick(this.cow, this.index, this.how, this.command);
+
+  @override
+  String toString() => 'OfferedCowPick($cow, #$index, $how)';
+}
+
+/// Endings a Tamil speaker adds when echoing an offered name back:
+/// "செவ்வாளா" for "செவ்வாளா Chevalaவா?", "செவ்வாள் தான்", "மைனாக்கு".
+const _echoEndings = [
+  '்',
+  'ா',
+  'ஆ',
+  'வா',
+  'யா',
+  'தான்',
+  'ை',
+  'க்கு',
+  'ுக்கு',
+  'வுக்கு',
+];
+
+/// Words that only point at the ordinal: "first one", "அந்த first மாடு".
+const _choiceFillers = {
+  'one',
+  'ஒன்',
+  'ஒன்னு',
+  'ஒண்ணு',
+  'onnu',
+  'the',
+  'that',
+  'அந்த',
+  'antha',
+  'andha',
+  'மாடு',
+  'maadu',
+  'madu',
+  'cow',
+  'தான்',
+  'than',
+  'thaan',
+  'dhaan',
+  'st',
+  'nd',
+  'rd',
+  'th',
+};
+
+/// 0 for "first", 1 for "second", 2 for "third", -1 for "last"; null when
+/// the word is no ordinal.
+int? _ordinalOf(String token) {
+  final key = phoneticKey(token);
+  if (key.isEmpty) return null;
+  // first, firstu, farst, ஃபர்ஸ்ட், ஃபஸ்ட், முதல், முதலாவது, மொதல்ல,
+  // முதலாம், மொத, ஒன்னாவது, ஒன்றாவது.
+  if (key.startsWith('pirst') ||
+      key.startsWith('parst') ||
+      key == 'past' ||
+      key == 'pust' ||
+      key.startsWith('mutal') ||
+      key.startsWith('motal') ||
+      key == 'muta' ||
+      key == 'mota' ||
+      key.startsWith('onavatu') ||
+      key.startsWith('onravatu') ||
+      key == 'onam' ||
+      key == 'onram') {
+    return 0;
+  }
+  // second, செகண்ட், ரெண்டாவது, இரண்டாவது, ரெண்டாம்.
+  if (key.startsWith('sekont') ||
+      key.startsWith('sekant') ||
+      key.startsWith('rentavatu') ||
+      key.startsWith('irantavatu') ||
+      key == 'rentam' ||
+      key == 'irantam') {
+    return 1;
+  }
+  // third, தேர்ட், மூணாவது, மூன்றாவது, மூணாம்.
+  if (key == 'tirt' ||
+      key == 'tert' ||
+      key == 'tart' ||
+      key.startsWith('munavatu') ||
+      key.startsWith('munravatu') ||
+      key == 'munam' ||
+      key == 'munram') {
+    return 2;
+  }
+  // last, லாஸ்ட், கடைசி, கடைசியா.
+  if (key == 'last' || key == 'lastu' || key.startsWith('katais')) return -1;
+  return null;
+}
+
+/// The offered cow [text] picks when VIMO asked which of [choices] was
+/// meant, or null when the words pick none (VIMO asks again).
+///
+/// The name said exactly as registered wins over a sound-alike twin
+/// ("செவ்வாள" when the ranch also has "Chevala": both sound the same, so
+/// only the written name can tell them apart). Then an ordinal ("first one",
+/// "முதலாவது", "ரெண்டாவது", "last"), then a bare number with no milk unit
+/// ("1", "ரெண்டு"), counted in the order VIMO offered them.
+OfferedCowPick? pickOfferedCow(
+  String text,
+  List<String> choices, {
+  Map<String, List<String>> aliases = const {},
+}) {
+  if (choices.length < 2) return null;
+  final tokens = voiceTokens(text);
+  if (tokens.isEmpty) return null;
+
+  OfferedCowPick picked(int index, String how, List<String> words) {
+    final cow = choices[index];
+    final only = {if (aliases[cow] != null) cow: aliases[cow]!};
+    final read = parseVoiceCommand(words.join(' '), [cow], aliases: only);
+    return OfferedCowPick(
+      cow,
+      index,
+      how,
+      VoiceCommand(
+        text: text.trim(),
+        tokens: read.tokens,
+        wake: read.wake,
+        rest: read.rest,
+        cows: [CowGuess(cow, 1, read.cow?.tokens ?? const {})],
+        litres: read.litres,
+        quantityOptions: read.quantityOptions,
+        invalidQuantity: read.invalidQuantity,
+        yes: read.yes,
+        no: read.no,
+        cancel: read.cancel,
+        finish: read.finish,
+        correction: read.correction,
+        session: read.session,
+        yesterday: read.yesterday,
+      ),
+    );
+  }
+
+  // 1. A name said exactly as registered (or echoed: "செவ்வாளா").
+  bool saidAsWritten(String spelling) {
+    final nameTokens = voiceTokens(spelling);
+    if (nameTokens.isEmpty) return false;
+    if (_indexOfSequence(tokens, nameTokens) >= 0) return true;
+    if (nameTokens.length != 1) return false;
+    final name = nameTokens.single;
+    if (!RegExp(r'[஀-௿]$').hasMatch(name)) return false;
+    final stems = {
+      name,
+      if (name.endsWith('்')) name.substring(0, name.length - 1),
+    };
+    return tokens.any(
+      (t) => stems.any(
+        (stem) => _echoEndings.any((ending) => t == '$stem$ending'),
+      ),
+    );
+  }
+
+  final exact = <int>[
+    for (int i = 0; i < choices.length; i++)
+      if ({
+        choices[i],
+        ...?aliases[choices[i]],
+      }.any((s) => s.trim().isNotEmpty && saidAsWritten(s.trim())))
+        i,
+  ];
+  if (exact.length == 1) return picked(exact.single, 'name', tokens);
+  if (exact.length > 1) return null;
+
+  // 2. An ordinal: "first one", "அந்த ரெண்டாவது மாடு", "2nd", "கடைசி".
+  int? place;
+  final words = <String>[];
+  for (int i = 0; i < tokens.length; i++) {
+    final t = tokens[i];
+    var ordinal = _ordinalOf(t);
+    // "2nd", "1st": a number with an ordinal ending.
+    if (ordinal == null &&
+        i + 1 < tokens.length &&
+        const {'st', 'nd', 'rd', 'th'}.contains(tokens[i + 1])) {
+      final n = double.tryParse(t);
+      if (n != null && n == n.roundToDouble() && n >= 1) {
+        ordinal = n.toInt() - 1;
+      }
+    }
+    if (ordinal == null) {
+      words.add(t);
+      continue;
+    }
+    final at = ordinal < 0 ? choices.length - 1 : ordinal;
+    if (at >= choices.length || (place != null && place != at)) return null;
+    place = at;
+    // The ordinal stands in for the name: "first one 5 litre" → "<name> 5 litre".
+    while (words.isNotEmpty && _choiceFillers.contains(words.last)) {
+      words.removeLast();
+    }
+    words.add('\u0000');
+    while (i + 1 < tokens.length && _choiceFillers.contains(tokens[i + 1])) {
+      i++;
+    }
+  }
+  if (place != null) {
+    final name = choices[place];
+    return picked(place, 'ordinal', [
+      for (final w in words) ...(w == '\u0000' ? voiceTokens(name) : [w]),
+    ]);
+  }
+
+  // 3. A bare number when no quantity is meant: "1", "ரெண்டு", "two".
+  if (tokens.any(_isUnit)) return null;
+  final numbers = [
+    for (int i = 0; i < tokens.length; i++)
+      if (_numberValue(tokens[i]) != null) i,
+  ];
+  if (numbers.length != 1) return null;
+  final n = _numberValue(tokens[numbers.single])!;
+  if (n != n.roundToDouble() || n < 1 || n > choices.length) return null;
+  final rest = [
+    for (int i = 0; i < tokens.length; i++)
+      if (i != numbers.single && !_choiceFillers.contains(tokens[i])) tokens[i],
+  ];
+  // Only the number (and pointing words): anything more is not a pick.
+  if (rest.any((t) => !_yesWords.contains(t) && !_wakeLike(t))) return null;
+  return picked(n.toInt() - 1, 'number', [
+    ...rest,
+    ...voiceTokens(choices[n.toInt() - 1]),
+  ]);
+}
+
+bool _wakeLike(String token) => findWakeWord([token]) == 0;
