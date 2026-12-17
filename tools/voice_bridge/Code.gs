@@ -31,6 +31,11 @@
 //   GEMINI_GLOBAL_DAILY    optional, default 150 calls per day in total
 //   GEMINI_AUDIO_RANCH_DAILY   optional, default 300 voice sentences per ranch per day
 //   GEMINI_AUDIO_GLOBAL_DAILY  optional, default 1000 voice sentences per day in total
+//   GEMINI_LIVE_ENABLED    "true" to allow live words while speaking (default off)
+//   GEMINI_LIVE_RANCH_DAILY    optional, default 120 live sessions per ranch per day
+//   GEMINI_LIVE_GLOBAL_DAILY   optional, default 400 live sessions per day in total
+//   GEMINI_LIVE_LANGUAGES      optional, comma-separated BCP-47 codes; default
+//                              empty = the model detects Tamil/English itself
 //
 // Voice (op "hear", the owner's decision on 2026-12-07): on the iPhone the
 // app sends one short sentence of audio (<= 15 s, 16 kHz mono WAV), only
@@ -304,7 +309,7 @@ function doPost(event) {
   try {
     const body = JSON.parse(event.postData.contents);
     const op = body.op;
-    if (!['status', 'milk', 'hear', 'example', 'sample', 'lessons', 'consent', 'deleteMine'].includes(op)) {
+    if (!['status', 'milk', 'hear', 'live', 'example', 'sample', 'lessons', 'consent', 'deleteMine'].includes(op)) {
       return response({error: 'input'});
     }
     const who = authenticate(body);
@@ -312,6 +317,7 @@ function doPost(event) {
     if (op === 'status') return response(status(who));
     if (op === 'milk') return response(parseMilk(who, body));
     if (op === 'hear') return response(hear(who, body));
+    if (op === 'live') return response(liveTicket(who, body));
     const lock = LockService.getScriptLock();
     if (!lock.tryLock(8000)) return response({error: 'busy'});
     try {
@@ -341,6 +347,9 @@ function status(who) {
     },
     drive: !!prop('VIMO_DRIVE_FOLDER_ID'),
     geminiSwitch: prop('GEMINI_ENABLED') === 'true',
+    // Live words while speaking (VIMO Voice 2.0). Off unless the owner sets
+    // GEMINI_LIVE_ENABLED too; the app also keeps its own switch, off by default.
+    liveSwitch: prop('GEMINI_ENABLED') === 'true' && prop('GEMINI_LIVE_ENABLED') === 'true',
     model: GEMINI_MODEL,
     canRecord: who.canRecord,
     learned: learningTotals(who),
@@ -695,13 +704,19 @@ function reserve(who, kind) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(5000)) return false;
   try {
-    const audio = kind === 'audio';
-    const prefix = audio ? 'GEMINI_AUDIO_COUNT_' : 'GEMINI_COUNT_';
+    // text: one sentence read; audio: one sentence heard; live: one live session.
+    const kinds = {
+      text: {prefix: 'GEMINI_COUNT_', ranch: 'GEMINI_RANCH_DAILY', global: 'GEMINI_GLOBAL_DAILY', r: 40, g: 150},
+      audio: {prefix: 'GEMINI_AUDIO_COUNT_', ranch: 'GEMINI_AUDIO_RANCH_DAILY', global: 'GEMINI_AUDIO_GLOBAL_DAILY', r: 300, g: 1000},
+      live: {prefix: 'GEMINI_LIVE_COUNT_', ranch: 'GEMINI_LIVE_RANCH_DAILY', global: 'GEMINI_LIVE_GLOBAL_DAILY', r: 120, g: 400},
+    };
+    const k = kinds[kind] || kinds.text;
+    const prefix = k.prefix;
     const day = Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd');
     const ranchKey = prefix + day + '_' + who.ranch;
     const globalKey = prefix + day;
-    const ranchLimit = Number(prop(audio ? 'GEMINI_AUDIO_RANCH_DAILY' : 'GEMINI_RANCH_DAILY') || (audio ? 300 : 40));
-    const globalLimit = Number(prop(audio ? 'GEMINI_AUDIO_GLOBAL_DAILY' : 'GEMINI_GLOBAL_DAILY') || (audio ? 1000 : 150));
+    const ranchLimit = Number(prop(k.ranch) || k.r);
+    const globalLimit = Number(prop(k.global) || k.g);
     const ranchUsed = Number(prop(ranchKey) || 0);
     const globalUsed = Number(prop(globalKey) || 0);
     if (ranchUsed >= ranchLimit || globalUsed >= globalLimit) return false;
@@ -915,4 +930,140 @@ function hear(who, body) {
   // second Gemini call for the same sentence. A bad reading is dropped.
   const reading = validReply(parsed.reading, hints);
   return {ok: true, schema: SCHEMA_HEAR, text: parsed.text.replace(/\s+/g, ' ').trim(), reading};
+}
+
+// --- Live words while speaking (VIMO Voice 2.0, op "live") ---------------------
+//
+// The app streams the owner's speech straight to Google's Live API and shows
+// the words as they are recognised. The permanent key never leaves this
+// script: it only mints a short-lived, ONE-USE token that is locked to the
+// streaming speech-to-text model and to a transcription-only setup.
+// Same gates as "hear": signed in, ranch member who may record, this person's
+// own "Gemini hears my voice" choice, GEMINI_ENABLED, the new
+// GEMINI_LIVE_ENABLED switch, a billing-disabled project (checked), the model
+// available to the key, and a reserved daily session. Any doubt: no token,
+// and the app keeps using the sentence-by-sentence "hear" path.
+//
+// Checked on 2026-12-16 against https://aistudio.google.com/docs/pricing
+// (gemini-transcribe-live-1: Free Tier input and output "Free of charge";
+// Free Tier content is used to improve Google's products) and
+// https://aistudio.google.com/docs/live-api/live-transcribe (setup, interim
+// and final transcripts, ephemeral tokens, 16 kHz PCM, 10-minute sessions).
+// Tamil is not in that page's language table; it says the model detects
+// languages and code-switching by itself. That is why the app keeps this
+// path behind a switch until it is proven on the owner's iPhone.
+const GEMINI_LIVE_MODEL = 'gemini-transcribe-live-1';
+const GEMINI_TOKEN_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/auth_tokens';
+const GEMINI_LIVE_URL = 'wss://generativelanguage.googleapis.com/ws/' +
+  'google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
+const SCHEMA_LIVE = 'vimo.live.v1';
+// The token must open its session within this time, and every message on it
+// stops after the session limit (the model allows up to 10 minutes).
+const LIVE_START_SECONDS = 90;
+const LIVE_SESSION_SECONDS = 9 * 60;
+
+function liveLanguages() {
+  return prop('GEMINI_LIVE_LANGUAGES').split(',').map(s => s.trim())
+    .filter(s => /^[a-z]{2,3}(-[A-Z]{2})?$/.test(s)).slice(0, 4);
+}
+
+// The exact setup the token is locked to. The app sends the same setup.
+function liveSetup(hints) {
+  const transcription = {languageCodes: liveLanguages()};
+  if (hints.length) transcription.customVocabulary = hints;
+  return {
+    model: 'models/' + GEMINI_LIVE_MODEL,
+    generationConfig: {responseModalities: ['TEXT']},
+    inputAudioTranscription: transcription,
+  };
+}
+
+function liveAvailable(key) {
+  const cache = typeof CacheService === 'undefined' ? null : CacheService.getScriptCache();
+  const stamp = sha256Hex(key + '/' + GEMINI_LIVE_MODEL).slice(0, 32);
+  if (cache && cache.get('VIMO_GEMINI_LIVE_MODEL') === stamp) return true;
+  const listed = fetchJson(GEMINI_ENDPOINT + GEMINI_LIVE_MODEL, {headers: {'x-goog-api-key': key}});
+  const ok = !!listed.data && (listed.data.supportedGenerationMethods || []).includes('bidiGenerateContent');
+  if (ok && cache) cache.put('VIMO_GEMINI_LIVE_MODEL', stamp, FREE_CHECK_SECONDS);
+  return ok;
+}
+
+function liveTicket(who, body) {
+  if (body.geminiVoiceOptIn !== true) return {error: 'consent'};
+  if (!who.canRecord) return {error: 'access'};
+  if (prop('GEMINI_LIVE_ENABLED') !== 'true') return {error: 'off'};
+  const hints = (Array.isArray(body.hints) ? body.hints : [])
+    .filter(h => typeof h === 'string' && h.trim() && h.length <= 40 && !/[\u0000-\u001f]/.test(h))
+    .map(h => h.trim()).slice(0, 40);
+  const key = freeGeminiKey();
+  if (!key) return {error: 'billing'};
+  if (!liveAvailable(key)) return {error: 'unavailable'};
+  if (!reserve(who, 'live')) return {error: 'quota'};
+  const now = Date.now();
+  const setup = liveSetup(hints);
+  const made = fetchJson(GEMINI_TOKEN_ENDPOINT, {
+    method: 'post',
+    headers: {'x-goog-api-key': key},
+    contentType: 'application/json',
+    payload: JSON.stringify({
+      uses: 1,
+      newSessionExpireTime: new Date(now + LIVE_START_SECONDS * 1000).toISOString(),
+      expireTime: new Date(now + LIVE_SESSION_SECONDS * 1000).toISOString(),
+      bidiGenerateContentSetup: setup,
+    }),
+  });
+  if (made.status === 429) return {error: 'quota'};
+  if (made.status >= 500) return {error: 'overloaded'};
+  const token = made.data && made.data.name;
+  // Never echo or log the token anywhere but this one reply.
+  if (typeof token !== 'string' || token.length < 10 || token.length > 4096 || /\s/.test(token)) {
+    return {error: 'unavailable'};
+  }
+  return {
+    ok: true,
+    schema: SCHEMA_LIVE,
+    url: GEMINI_LIVE_URL,
+    token,
+    setup,
+    model: GEMINI_LIVE_MODEL,
+    seconds: LIVE_SESSION_SECONDS,
+  };
+}
+
+// Run from the editor after adding GEMINI_LIVE_ENABLED. Checks the live
+// model and asks Google for ONE test token: it is never logged or used and
+// expires within two minutes. No audio, no transcription, no cost.
+function checkLiveSetup() {
+  let good = true;
+  const say = (ok, text) => { good = good && ok; console.log((ok ? 'OK   ' : 'FIX  ') + text); };
+  say(prop('GEMINI_LIVE_ENABLED') === 'true', 'GEMINI_LIVE_ENABLED is "true"');
+  const key = freeGeminiKey();
+  say(!!key, 'The free Gemini key passes every check (if not, run checkGeminiSetup)');
+  if (!key) { console.log('NOT READY: fix the FIX line above, then run again.'); return false; }
+  const listed = fetchJson(GEMINI_ENDPOINT + GEMINI_LIVE_MODEL, {headers: {'x-goog-api-key': key}});
+  const methods = (listed.data && listed.data.supportedGenerationMethods) || [];
+  say(methods.includes('bidiGenerateContent'), GEMINI_LIVE_MODEL + ' is available for live streaming (HTTP ' +
+    listed.status + ')' + (methods.length ? '. Methods: ' + methods.join(', ') : ''));
+  const now = Date.now();
+  const reply = UrlFetchApp.fetch(GEMINI_TOKEN_ENDPOINT, {
+    method: 'post',
+    muteHttpExceptions: true,
+    headers: {'x-goog-api-key': key},
+    contentType: 'application/json',
+    payload: JSON.stringify({
+      uses: 1,
+      newSessionExpireTime: new Date(now + 60 * 1000).toISOString(),
+      expireTime: new Date(now + 120 * 1000).toISOString(),
+      bidiGenerateContentSetup: liveSetup(['VIMO']),
+    }),
+  });
+  const status = reply.getResponseCode();
+  let made = null;
+  try { made = JSON.parse(reply.getContentText()); } catch (_) {}
+  const issued = status === 200 && !!made && typeof made.name === 'string' && made.name.length > 10;
+  // Google's own error text only (it never contains the key or a token).
+  const why = !issued && made && made.error && made.error.message ? ': ' + String(made.error.message).slice(0, 300) : '';
+  say(issued, 'Google issued a one-use live token (HTTP ' + status + ')' + why);
+  console.log(good ? 'READY: live words can be switched on in the app.' : 'NOT READY: send the FIX line to Claude.');
+  return good;
 }

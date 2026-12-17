@@ -17,6 +17,18 @@
 //   route change) stops capture completely, discards every buffer, and is
 //   reported once. Nothing restarts by itself: the owner taps Resume.
 // * Nothing is stored: no CacheStorage, IndexedDB, localStorage or files.
+//
+// Live words (VIMO Voice 2.0, off unless the owner turns it on): while a
+// sentence is spoken, its 16 kHz PCM goes in 100 ms chunks over one
+// WebSocket to Google's Live speech-to-text, authorised by a short-lived
+// one-use token from the owner's bridge (never the permanent key). Interim
+// words are shown as they come; only the final words of a sentence are
+// handed on. Each sentence (utterance) has an id and is routed once, either
+// "live" or "batch" (the old whole-sentence WAV path), never both: if the
+// live link fails before any of a sentence's audio was sent, that sentence
+// falls back to batch ("unsent"); if it fails after, it is reported "lost"
+// and the owner says it again. Audio goes out only during speech, never
+// while VIMO speaks (gated), and never after stop, hide or interruption.
 (function () {
   'use strict';
 
@@ -26,6 +38,14 @@
   const END_SILENCE_MS = 1000;
   const MIN_SPEECH_MS = 280;
   const PREROLL_FRAMES = 6;
+  // Live words.
+  const LIVE_CHUNK = 1600;            // 100 ms of 16 kHz audio per message
+  const LIVE_QUEUE_MAX = 150;         // ~15 s may wait for the link to open
+  const LIVE_OPEN_MS = 9000;          // the link must be ready by then
+  const LIVE_FINAL_MS = 3500;         // final words must follow the sentence end
+  const LIVE_TRAIL_MS = 160;          // more final pieces may follow the first
+  const LIVE_BUFFERED_MAX = 1 << 20;  // 1 MiB unsent on the socket: give up
+  const LIVE_PARTIAL_MS = 60;         // at most ~16 word updates a second
 
   const WORKLET = `
     class VimoTap extends AudioWorkletProcessor {
@@ -53,6 +73,10 @@
   const detach = [];      // listeners to remove on release
   let screenLock = null;  // keeps the screen on while VIMO AI listens
   let screenWanted = false;
+  let endSilenceMs = END_SILENCE_MS; // shorter once the words already make a full entry
+  let uttSeq = 0;         // sentence ids within this generation
+  let utt = null;         // the sentence being spoken now
+  let live = null;        // the live-words link, see below
 
   // Speech finding.
   let floor = 0.004;
@@ -78,6 +102,10 @@
   }
 
   function resetSpeech() {
+    // A half-heard sentence is dropped from the live link too.
+    if (utt && live) abandonUtterance(utt);
+    utt = null;
+    endSilenceMs = END_SILENCE_MS;
     floor = 0.004;
     speech = [];
     preroll = [];
@@ -119,6 +147,7 @@
 
   // Releases every audio resource. Safe to call many times.
   function release() {
+    closeLive('release');
     letScreenSleep();
     if (watchdog) { clearTimeout(watchdog); watchdog = null; }
     while (detach.length) detach.pop()();
@@ -133,6 +162,8 @@
     framesSeen = 0;
     gated = false;
     resetSpeech();
+    resampler = null;
+    uttSeq = 0;
   }
 
   function stopTracks(s) {
@@ -145,17 +176,33 @@
     return Math.sqrt(s / frame.length);
   }
 
+  // Stateful resampler to 16 kHz with a box low-pass (the average over each
+  // output sample's span), so higher voices do not fold back as noise and
+  // block edges do not click. Reset with every capture.
+  let resampler = null;
   function resample(input, from) {
     if (from === RATE) return Float32Array.from(input);
+    if (!resampler || resampler.from !== from) resampler = { from, pos: 0, tail: new Float32Array(0) };
     const ratio = from / RATE;
-    const out = new Float32Array(Math.floor(input.length / ratio));
-    for (let i = 0; i < out.length; i++) {
-      const x = i * ratio;
-      const a = Math.floor(x);
-      const b = Math.min(a + 1, input.length - 1);
-      out[i] = input[a] + (input[b] - input[a]) * (x - a);
+    const half = ratio / 2;
+    const buf = new Float32Array(resampler.tail.length + input.length);
+    buf.set(resampler.tail);
+    buf.set(input, resampler.tail.length);
+    let pos = resampler.pos;
+    const out = new Float32Array(Math.max(0, Math.ceil((buf.length - pos) / ratio) + 1));
+    let n = 0;
+    while (pos + half < buf.length) {
+      const a = Math.max(0, Math.ceil(pos - half));
+      const b = Math.min(buf.length - 1, Math.floor(pos + half));
+      let sum = 0;
+      for (let i = a; i <= b; i++) sum += buf[i];
+      out[n++] = b >= a ? sum / (b - a + 1) : buf[Math.min(buf.length - 1, Math.round(pos))];
+      pos += ratio;
     }
-    return out;
+    const keep = Math.max(0, Math.floor(pos - half));
+    resampler.tail = buf.slice(keep);
+    resampler.pos = pos - keep;
+    return out.subarray(0, n);
   }
 
   function wav(samples) {
@@ -197,33 +244,347 @@
         preroll = [];
         quietMs = 0;
         speechMs = 0;
-        emit({ type: 'speech', gen, on: true });
+        endSilenceMs = END_SILENCE_MS;
+        utt = beginUtterance();
+        for (const p of speech) liveAudio(utt, p);
+        emit({ type: 'speech', gen, on: true, utt: utt.id });
       }
       return;
     }
     speech.push(f);
+    liveAudio(utt, f);
     speechMs += ms;
     quietMs = loud ? 0 : quietMs + ms;
-    if (quietMs > END_SILENCE_MS || speechMs > MAX_SPEECH_MS) finish(myGen);
+    if (quietMs > endSilenceMs || speechMs > MAX_SPEECH_MS) finish(myGen);
   }
 
   function finish(myGen) {
     const parts = speech;
     const spoken = speechMs - quietMs;
+    const u = utt;
     speech = [];
+    utt = null;
     inSpeech = false;
     loudFrames = 0;
-    emit({ type: 'speech', gen: myGen, on: false });
-    if (spoken < MIN_SPEECH_MS) return; // a knock or a cough
+    endSilenceMs = END_SILENCE_MS;
+    emit({ type: 'speech', gen: myGen, on: false, utt: u ? u.id : 0 });
+    if (spoken < MIN_SPEECH_MS) { // a knock or a cough
+      if (u) endUtterance(u, true);
+      return;
+    }
     let length = 0;
     for (const p of parts) length += p.length;
     const all = new Float32Array(length);
     let at = 0;
     for (const p of parts) { all.set(p, at); at += p.length; }
     const seconds = all.length / RATE;
+    const routedLive = !!(u && u.route === 'live');
     if (typeof onSegment === 'function' && myGen === gen && phase === 'ready' && !gated) {
-      try { onSegment(myGen, wav(all), seconds); } catch (e) {}
+      // The WAV always goes to Dart: for batch it is transcribed; for live it
+      // is kept only as the clip of this sentence (and as the fallback if
+      // the link fails before any of it was sent).
+      try { onSegment(myGen, wav(all), seconds, u ? u.id : 0, routedLive); } catch (e) {}
     }
+    if (u) endUtterance(u, false);
+  }
+
+  // --- live words --------------------------------------------------------------
+  //
+  // live = { gen, state: 'pending' | 'connecting' | 'open' | 'closed' | 'failed',
+  //          ws, setup, queue: [], pcm, pcmLen, utts: [], openTimer,
+  //          connectAt, partialTimer, sent }
+  // utts: sentences routed live and not yet resolved, oldest first. Server
+  // transcripts always belong to the oldest one.
+
+  function liveRoutable() {
+    return !!(live && live.gen === gen && (live.state === 'pending' || live.state === 'connecting' || live.state === 'open'));
+  }
+
+  function beginUtterance() {
+    const u = { id: ++uttSeq, route: liveRoutable() ? 'live' : 'batch', chunks: 0, sentChunks: 0,
+      finals: [], interim: '', ended: false, silent: false, lost: false, resolved: false,
+      startAt: now(), endAt: 0, firstPartialAt: 0, timer: null, interimGrowth: 0, interimReplace: 0 };
+    if (u.route === 'live') {
+      live.utts.push(u);
+      live.pcm = new Int16Array(LIVE_CHUNK);
+      live.pcmLen = 0;
+    }
+    return u;
+  }
+
+  function liveAudio(u, samples) {
+    if (!u || u.route !== 'live' || u.lost || !live || live.gen !== gen) return;
+    for (let i = 0; i < samples.length; i++) {
+      const v = Math.max(-1, Math.min(1, samples[i]));
+      live.pcm[live.pcmLen++] = v < 0 ? v * 0x8000 : v * 0x7fff;
+      if (live.pcmLen === LIVE_CHUNK) flushPcm(u);
+    }
+  }
+
+  function base64Pcm(pcm, length) {
+    const bytes = new Uint8Array(pcm.buffer, 0, length * 2);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x2000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x2000));
+    return btoa(bin);
+  }
+
+  function flushPcm(u) {
+    if (!live || !live.pcmLen) return;
+    const data = base64Pcm(live.pcm, live.pcmLen);
+    live.pcmLen = 0;
+    u.chunks++;
+    liveSend(u, { realtimeInput: { audio: { data, mimeType: 'audio/pcm;rate=16000' } } });
+  }
+
+  function liveSend(u, message) {
+    if (!live) return;
+    if (live.state === 'open') {
+      if (!rawSend(message)) return;
+      if (u && message.realtimeInput && message.realtimeInput.audio) u.sentChunks++;
+      return;
+    }
+    if (live.queue.length >= LIVE_QUEUE_MAX) {
+      failLive('queue-full');
+      return;
+    }
+    live.queue.push({ u, message });
+  }
+
+  function rawSend(message) {
+    const ws = live && live.ws;
+    if (!ws || ws.readyState !== 1) { failLive('socket-not-open'); return false; }
+    if (ws.bufferedAmount > LIVE_BUFFERED_MAX) { failLive('backpressure'); return false; }
+    try { ws.send(JSON.stringify(message)); return true; } catch (e) { failLive('send'); return false; }
+  }
+
+  function endUtterance(u, silent) {
+    if (u.route !== 'live' || !live || live.gen !== gen) return;
+    u.ended = true;
+    u.silent = silent;
+    u.endAt = now();
+    if (u.lost) { resolveUtterance(u, 'lost'); return; }
+    flushPcm(u);
+    // Hybrid end of speech: VIMO's own pause detection finalises the words
+    // at once instead of waiting for the server's.
+    liveSend(u, { realtimeInput: { audioStreamEnd: true } });
+    armFinalTimer(u);
+  }
+
+  // Dropped mid-sentence (VIMO started speaking, or stop): forget it quietly.
+  function abandonUtterance(u) {
+    if (u.route !== 'live' || !live || live.gen !== gen || u.resolved) return;
+    u.ended = true;
+    u.silent = true;
+    u.endAt = now();
+    if (live.state === 'open' || live.state === 'connecting' || live.state === 'pending') {
+      live.pcmLen = 0;
+      if (u.chunks) liveSend(u, { realtimeInput: { audioStreamEnd: true } });
+    }
+    armFinalTimer(u);
+  }
+
+  function armFinalTimer(u) {
+    if (u.timer) clearTimeout(u.timer);
+    // The clock for final words starts when the link is open.
+    if (!live || live.state !== 'open') return;
+    u.timer = setTimeout(() => {
+      u.timer = null;
+      if (u.resolved) return;
+      if (u.silent) { resolveUtterance(u, 'silent'); return; }
+      resolveUtterance(u, u.finals.length ? 'final' : 'lost');
+      // The server did not finalise in time. Its late words could be taken
+      // for the next sentence's, so the rest of this capture goes batch.
+      failLive('final-timeout');
+    }, LIVE_FINAL_MS);
+  }
+
+  function resolveUtterance(u, outcome) {
+    if (u.resolved || !live) return;
+    u.resolved = true;
+    if (u.timer) { clearTimeout(u.timer); u.timer = null; }
+    const i = live.utts.indexOf(u);
+    if (i >= 0) live.utts.splice(i, 1);
+    const text = u.finals.join(' ').replace(/\s+/g, ' ').trim();
+    const myGen = live.gen;
+    emit({ type: 'diag', gen: myGen, step: 'live-utt', utt: u.id, outcome,
+      chunks: u.chunks, sent: u.sentChunks,
+      firstPartialMs: u.firstPartialAt ? u.firstPartialAt - u.startAt : null,
+      finalAfterEndMs: u.endAt && outcome === 'final' ? now() - u.endAt : null,
+      interimGrowth: u.interimGrowth, interimReplace: u.interimReplace });
+    if (outcome === 'silent') return;
+    if (outcome === 'final' && !text) { emit({ type: 'live', gen: myGen, kind: 'empty', utt: u.id }); return; }
+    emit({ type: 'live', gen: myGen, kind: outcome, utt: u.id, text: outcome === 'final' ? text : '' });
+    // Words for the next sentence may already be waiting.
+    if (live.utts.length) partialSoon();
+  }
+
+  function headUtterance() {
+    return live && live.utts.length ? live.utts[0] : null;
+  }
+
+  function partialSoon() {
+    if (!live || live.partialTimer) return;
+    live.partialTimer = setTimeout(() => {
+      if (!live) return;
+      live.partialTimer = null;
+      const u = headUtterance();
+      if (!u || u.resolved || u.silent) return;
+      const text = (u.finals.join(' ') + ' ' + u.interim).replace(/\s+/g, ' ').trim();
+      if (!text || text === u.shown) return;
+      u.shown = text;
+      emit({ type: 'live', gen: live.gen, kind: 'partial', utt: u.id, text });
+    }, LIVE_PARTIAL_MS);
+  }
+
+  function onServerMessage(myGen, raw) {
+    if (!live || live.gen !== myGen || myGen !== gen) return;
+    let m;
+    try {
+      const text = typeof raw === 'string' ? raw : new TextDecoder('utf-8').decode(raw);
+      m = JSON.parse(text);
+    } catch (e) { return; }
+    if (!m || typeof m !== 'object') return;
+    if (m.setupComplete && live.state === 'connecting') {
+      live.state = 'open';
+      if (live.openTimer) { clearTimeout(live.openTimer); live.openTimer = null; }
+      emit({ type: 'live', gen: myGen, kind: 'state', state: 'open' });
+      emit({ type: 'diag', gen: myGen, step: 'live-open', ms: now() - live.connectAt, queued: live.queue.length });
+      const waiting = live.queue;
+      live.queue = [];
+      for (const item of waiting) {
+        if (!live || live.state !== 'open') return;
+        if (!rawSend(item.message)) return;
+        if (item.u && item.message.realtimeInput && item.message.realtimeInput.audio) item.u.sentChunks++;
+      }
+      if (live) for (const u of live.utts) if (u.ended && !u.timer && !u.resolved) armFinalTimer(u);
+      return;
+    }
+    if (m.goAway) {
+      emit({ type: 'diag', gen: myGen, step: 'live-go-away' });
+      return;
+    }
+    const content = m.serverContent;
+    if (!content || typeof content !== 'object') return;
+    const u = headUtterance();
+    if (!u) return; // words for a sentence already resolved or dropped
+    const interim = content.interimInputTranscription && content.interimInputTranscription.text;
+    const final = content.inputTranscription && content.inputTranscription.text;
+    if (typeof interim === 'string' && interim.length <= 600) {
+      if (u.interim && interim.startsWith(u.interim)) u.interimGrowth++; else if (u.interim) u.interimReplace++;
+      u.interim = interim;
+      if (!u.firstPartialAt && interim.trim()) u.firstPartialAt = now();
+      partialSoon();
+    }
+    if (typeof final === 'string' && final.length <= 600) {
+      const clean = final.replace(/\s+/g, ' ').trim();
+      if (clean && clean !== u.finals[u.finals.length - 1]) u.finals.push(clean);
+      u.interim = '';
+      if (!u.firstPartialAt && clean) u.firstPartialAt = now();
+      if (u.ended && live.state === 'open') {
+        // More final pieces may follow at once; then the sentence is done.
+        if (u.timer) clearTimeout(u.timer);
+        u.timer = setTimeout(() => {
+          u.timer = null;
+          resolveUtterance(u, u.silent ? 'silent' : 'final');
+        }, LIVE_TRAIL_MS);
+      }
+      partialSoon();
+    }
+  }
+
+  // The link is gone or unusable for the rest of this capture. Sentences
+  // none of whose audio left the phone go to batch; the others are lost.
+  function failLive(reason, closeCode) {
+    if (!live || live.state === 'failed' || live.state === 'closed') return;
+    const myGen = live.gen;
+    const idle = live.utts.length === 0 && !(utt && utt.route === 'live');
+    live.state = idle && closeCode !== undefined ? 'closed' : 'failed';
+    emit({ type: 'diag', gen: myGen, step: 'live-' + live.state, reason, code: closeCode === undefined ? null : closeCode });
+    emit({ type: 'live', gen: myGen, kind: 'state', state: live.state, reason });
+    for (const u of live.utts.slice()) {
+      if (u.resolved) continue;
+      if (!u.ended) {
+        // Still being spoken: no audio out yet -> batch at its end; else lost.
+        if (u.sentChunks === 0) { u.route = 'batch'; live.utts.splice(live.utts.indexOf(u), 1); }
+        else u.lost = true;
+        continue;
+      }
+      if (u.silent) { resolveUtterance(u, 'silent'); continue; }
+      resolveUtterance(u, u.sentChunks === 0 ? 'unsent' : (u.finals.length ? 'final' : 'lost'));
+    }
+    shutSocket(live, 1000);
+    live.queue = [];
+    if (live.openTimer) { clearTimeout(live.openTimer); live.openTimer = null; }
+  }
+
+  function shutSocket(l, code) {
+    const ws = l && l.ws;
+    if (!ws) return;
+    l.ws = null;
+    try { ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null; } catch (e) {}
+    try { if (ws.readyState === 0 || ws.readyState === 1) ws.close(code || 1000); } catch (e) {}
+  }
+
+  // Stop, release, new start: nothing more is sent or reported.
+  function closeLive(reason) {
+    const l = live;
+    if (!l) return;
+    live = null;
+    for (const u of l.utts) if (u.timer) clearTimeout(u.timer);
+    if (l.openTimer) clearTimeout(l.openTimer);
+    if (l.partialTimer) clearTimeout(l.partialTimer);
+    shutSocket(l, 1000);
+    emit({ type: 'diag', gen: l.gen, step: 'live-closed', reason });
+  }
+
+  function expectLive(myGen) {
+    if (myGen !== gen || phase === 'idle' || phase === 'stopped' || phase === 'error' || phase === 'interrupted') return false;
+    if (live && live.gen === myGen && live.state !== 'closed' && live.state !== 'failed') return true;
+    closeLive('replaced');
+    live = { gen: myGen, state: 'pending', ws: null, setup: null, queue: [], pcm: new Int16Array(LIVE_CHUNK), pcmLen: 0,
+      utts: [], openTimer: null, connectAt: 0, partialTimer: null };
+    emit({ type: 'live', gen: myGen, kind: 'state', state: 'pending' });
+    return true;
+  }
+
+  function connectLive(myGen, url, token, setupJson) {
+    if (myGen !== gen) return false;
+    if (!live || live.gen !== myGen || live.state === 'failed') return false;
+    if (live.state === 'closed') { live.state = 'pending'; live.queue = []; }
+    if (live.state !== 'pending') return false;
+    let setup;
+    try { setup = JSON.parse(setupJson); } catch (e) { failLive('setup'); return false; }
+    if (typeof url !== 'string' || !/^wss:\/\/generativelanguage\.googleapis\.com\/ws\/[A-Za-z0-9._]+$/.test(url) ||
+        typeof token !== 'string' || !token || /\s/.test(token) || !setup || typeof setup.model !== 'string') {
+      failLive('ticket');
+      return false;
+    }
+    let ws;
+    try {
+      ws = new WebSocket(url + '?access_token=' + encodeURIComponent(token));
+    } catch (e) { failLive('socket'); return false; }
+    ws.binaryType = 'arraybuffer';
+    const l = live;
+    l.ws = ws;
+    l.state = 'connecting';
+    l.connectAt = now();
+    emit({ type: 'live', gen: myGen, kind: 'state', state: 'connecting' });
+    l.openTimer = setTimeout(() => { if (live === l && l.state === 'connecting') failLive('open-timeout'); }, LIVE_OPEN_MS);
+    ws.onopen = () => {
+      if (live !== l) return;
+      try { ws.send(JSON.stringify({ setup })); } catch (e) { failLive('setup-send'); }
+    };
+    ws.onmessage = (e) => { if (live === l) onServerMessage(myGen, e.data); };
+    ws.onerror = () => { if (live === l) failLive('socket-error'); };
+    ws.onclose = (e) => { if (live === l) failLive('socket-closed', e && typeof e.code === 'number' ? e.code : 0); };
+    return true;
+  }
+
+  // The link could not be made (no ticket): everything waiting goes batch.
+  function cancelLive(myGen, reason) {
+    if (!live || live.gen !== myGen) return;
+    failLive(reason || 'cancelled');
+    live = null;
   }
 
   // Stops capture because the platform took the audio away.
@@ -459,6 +820,20 @@
       resetSpeech();
       emit({ type: 'gate', gen: myGen, on: gated });
     },
+    // Live words: expect a link (call right after start, inside the tap),
+    // connect it once the bridge gave a ticket, or cancel it (batch).
+    expectLive(myGen) { return expectLive(myGen); },
+    connectLive(myGen, url, token, setupJson) { return connectLive(myGen, url, token, setupJson); },
+    cancelLive(myGen, reason) { cancelLive(myGen, reason); },
+    liveState(myGen) { return live && live.gen === myGen ? live.state : 'off'; },
+    // A shorter pause ends the sentence once its words already make a full
+    // entry (cow and litres); anything else keeps the normal pause.
+    endSilence(myGen, ms) {
+      if (myGen !== gen || !inSpeech) return;
+      const v = Math.round(Number(ms));
+      if (!isFinite(v)) return;
+      endSilenceMs = Math.max(450, Math.min(END_SILENCE_MS, v));
+    },
     stop(myGen, reason) {
       if (myGen !== gen && myGen !== -1) return;
       const was = phase;
@@ -467,7 +842,7 @@
     },
     // Test hook: what is still held (must be all false after stop).
     held() {
-      return JSON.stringify({ stream: !!stream, context: !!context, node: !!node, buffered: speech.length + preroll.length, screen: !!screenLock });
+      return JSON.stringify({ stream: !!stream, context: !!context, node: !!node, buffered: speech.length + preroll.length, screen: !!screenLock, live: !!live });
     },
   };
 

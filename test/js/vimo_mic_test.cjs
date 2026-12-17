@@ -12,7 +12,7 @@ const page = `<!doctype html><meta charset="utf-8"><body><script>${script}</scri
   window.log = [];
   window.segments = [];
   window.ev = (j) => window.log.push(JSON.parse(j));
-  window.seg = (g, wav, s) => window.segments.push({ g, n: wav.length, head: String.fromCharCode(...wav.slice(0, 4)), s });
+  window.seg = (g, wav, s, utt, live) => window.segments.push({ g, n: wav.length, head: String.fromCharCode(...wav.slice(0, 4)), s, utt, live });
   window.phases = () => window.log.filter((e) => e.type === 'phase').map((e) => e.gen + ':' + e.phase + (e.reason ? '/' + e.reason : '') + (e.code ? '/' + e.code : ''));
   window.go = (g) => vimoMic.start(g, ev, seg).then((r) => r, (e) => 'ERR:' + e.message);
 </script>`;
@@ -90,7 +90,7 @@ async function check(name, fn) {
     assert.ok(screen.length > 0, 'screen wake lock was requested');
     if (screen.includes('screen-on')) assert.equal(JSON.parse(await p.evaluate(() => vimoMic.held())).screen, true);
     await p.evaluate(() => vimoMic.stop(1, 'test'));
-    assert.deepEqual(JSON.parse(await p.evaluate(() => vimoMic.held())), { stream: false, context: false, node: false, buffered: 0, screen: false });
+    assert.deepEqual(JSON.parse(await p.evaluate(() => vimoMic.held())), { stream: false, context: false, node: false, buffered: 0, screen: false, live: false });
     await p.close();
   });
 
@@ -162,7 +162,7 @@ async function check(name, fn) {
     assert.equal(await p.evaluate(() => go(1)), 'ready');
     await p.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); });
     assert.deepEqual((await p.evaluate(() => phases())).slice(-1), ['1:interrupted/hidden']);
-    assert.deepEqual(JSON.parse(await p.evaluate(() => vimoMic.held())), { stream: false, context: false, node: false, buffered: 0, screen: false });
+    assert.deepEqual(JSON.parse(await p.evaluate(() => vimoMic.held())), { stream: false, context: false, node: false, buffered: 0, screen: false, live: false });
     // Still hidden: a new start is refused.
     assert.equal(await p.evaluate(() => go(2)), 'ERR:interruption-active');
     const n = await p.evaluate(() => segments.length);
@@ -271,6 +271,163 @@ async function check(name, fn) {
     assert.equal(await p.evaluate(() => vimoLegacyModels.remove()), 1);
     assert.deepEqual(await p.evaluate(() => caches.keys()), ['vimo-shell-1']);
     await p.close();
+  });
+
+  // A fake Gemini Live socket (the real protocol shape from
+  // https://aistudio.google.com/docs/live-api/live-transcribe): setup first,
+  // setupComplete, interim words while audio arrives, final words after
+  // audioStreamEnd. `mode` changes its behaviour for the failure checks.
+  const fakeLive = (mode) => `(() => {
+    window.wsLog = [];
+    window.wsMode = ${JSON.stringify(mode || 'normal')};
+    class FakeWs {
+      constructor(url) {
+        this.url = url; this.readyState = 0; this.bufferedAmount = 0; this.sent = [];
+        window.ws = this; window.wsLog.push({ open: url });
+        if (window.wsMode !== 'never-open') setTimeout(() => { this.readyState = 1; this.onopen && this.onopen({}); }, 30);
+      }
+      reply(obj) {
+        if (this.readyState !== 1) return;
+        const bytes = new TextEncoder().encode(JSON.stringify(obj));
+        this.onmessage && this.onmessage({ data: bytes.buffer });
+      }
+      send(text) {
+        const m = JSON.parse(text);
+        this.sent.push(m);
+        if (m.setup) { window.wsLog.push({ setup: m.setup.model }); setTimeout(() => this.reply({ setupComplete: {} }), 40); return; }
+        if (m.realtimeInput && m.realtimeInput.audio) {
+          const n = this.sent.filter((x) => x.realtimeInput && x.realtimeInput.audio).length;
+          if (window.wsMode === 'close-after-audio' && n === 3) {
+            setTimeout(() => { this.readyState = 3; this.onclose && this.onclose({ code: 1011 }); }, 0);
+            return;
+          }
+          if (n % 3 === 0) this.reply({ serverContent: { interimInputTranscription: { text: n < 6 ? 'கண்மணி' : 'கண்மணி அஞ்சு' } } });
+          return;
+        }
+        if (m.realtimeInput && m.realtimeInput.audioStreamEnd) {
+          if (window.wsMode === 'never-final') return;
+          setTimeout(() => {
+            this.reply({ serverContent: { inputTranscription: { text: 'கண்மணி அஞ்சு' } } });
+            this.reply({ serverContent: { inputTranscription: { text: 'லிட்டர்' } } });
+          }, 120);
+        }
+      }
+      close() { this.readyState = 3; window.wsLog.push({ closed: true }); }
+    }
+    window.WebSocket = FakeWs;
+  })()`;
+  const URL_OK = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
+  const SETUP = JSON.stringify({ model: 'models/gemini-transcribe-live-1', generationConfig: { responseModalities: ['TEXT'] }, inputAudioTranscription: { languageCodes: [] } });
+  const liveEvents = (p) => p.evaluate(() => log.filter((e) => e.type === 'live').map((e) => e.kind + (e.state ? ':' + e.state : '') + (e.text ? ':' + e.text : '')));
+
+  await check('live words: setup first, 100 ms PCM chunks only after setupComplete, partials, then final words', async () => {
+    const p = await fresh(fakeLive('normal'));
+    await p.evaluate((a) => { window.goLive = () => { const r = go(1); vimoMic.expectLive(1); return r; }; }, null);
+    assert.equal(await p.evaluate(() => goLive()), 'ready');
+    // The ticket arrives a little later (the bridge round trip).
+    await p.waitForTimeout(400);
+    assert.equal(await p.evaluate(([u, s]) => vimoMic.connectLive(1, u, 'auth_tokens/abc', s), [URL_OK, SETUP]), true);
+    await p.waitForFunction(() => log.some((e) => e.type === 'live' && e.kind === 'final'), null, { timeout: 10000 });
+    const ws = await p.evaluate(() => ({ url: ws.url, sent: ws.sent.map((m) => Object.keys(m.realtimeInput || m)[0]),
+      chunk: (ws.sent.find((m) => m.realtimeInput && m.realtimeInput.audio) || {}).realtimeInput.audio }));
+    assert.ok(ws.url.startsWith(URL_OK + '?access_token=auth_tokens%2Fabc'));
+    assert.equal(ws.sent[0], 'setup');
+    assert.ok(ws.sent.includes('audio') && ws.sent.includes('audioStreamEnd'));
+    assert.equal(ws.chunk.mimeType, 'audio/pcm;rate=16000');
+    assert.equal(atob(ws.chunk.data).length, 3200, '100 ms of 16-bit 16 kHz');
+    const events = await liveEvents(p);
+    assert.deepEqual(events.slice(0, 3), ['state:pending', 'state:connecting', 'state:open']);
+    assert.ok(events.some((e) => e.startsWith('partial:கண்மணி')), events.join(','));
+    assert.ok(events.includes('final:கண்மணி அஞ்சு லிட்டர்'), events.join(','));
+    const seg = await p.evaluate(() => segments[0]);
+    assert.equal(seg.live, true, 'the WAV is the clip of a live sentence, not a second transcription');
+    assert.equal(seg.utt, 1);
+    const diag = await p.evaluate(() => log.filter((e) => e.step === 'live-utt').map((e) => [e.outcome, typeof e.firstPartialMs, typeof e.finalAfterEndMs]));
+    assert.deepEqual(diag[0], ['final', 'number', 'number']);
+    assert.ok(!JSON.stringify(await p.evaluate(() => log.filter((e) => e.type === 'diag'))).includes('கண்மணி'), 'diagnostics carry no words');
+    await p.evaluate(() => vimoMic.stop(1, 'test'));
+    const after = await p.evaluate(() => ws.sent.length);
+    await p.waitForTimeout(1500);
+    assert.equal(await p.evaluate(() => ws.sent.length), after, 'nothing is sent after stop');
+    assert.equal(await p.evaluate(() => wsLog.some((e) => e.closed)), true);
+    assert.deepEqual(JSON.parse(await p.evaluate(() => vimoMic.held())), { stream: false, context: false, node: false, buffered: 0, screen: false, live: false });
+    await p.close();
+  });
+
+  await check('live words: no ticket → the waiting sentence goes batch, never both', async () => {
+    const p = await fresh(fakeLive('normal'));
+    assert.equal(await p.evaluate(() => { const r = go(1); vimoMic.expectLive(1); return r; }), 'ready');
+    await p.waitForFunction(() => segments.length > 0, null, { timeout: 8000 });
+    await p.evaluate(() => vimoMic.cancelLive(1, 'billing'));
+    await p.waitForTimeout(100);
+    const events = await liveEvents(p);
+    assert.ok(events.includes('unsent') || (await p.evaluate(() => segments[0].live)) === false, events.join(','));
+    assert.equal(await p.evaluate(() => typeof window.ws), 'undefined', 'no socket was opened');
+    // Later sentences are plain batch.
+    await p.waitForFunction(() => segments.length > 1, null, { timeout: 8000 });
+    assert.equal(await p.evaluate(() => segments[1].live), false);
+    await p.close();
+  });
+
+  await check('live words: link drops after audio left → that sentence is lost, later ones batch', async () => {
+    const p = await fresh(fakeLive('close-after-audio'));
+    assert.equal(await p.evaluate(([u, s]) => { const r = go(1); vimoMic.expectLive(1); vimoMic.connectLive(1, u, 'tok', s); return r; }, [URL_OK, SETUP]), 'ready');
+    await p.waitForFunction(() => log.some((e) => e.type === 'live' && e.kind === 'lost'), null, { timeout: 10000 });
+    assert.ok((await liveEvents(p)).includes('state:failed'));
+    await p.waitForFunction(() => segments.some((s) => s.live === false), null, { timeout: 10000 });
+    assert.ok(!(await liveEvents(p)).some((e) => e.startsWith('final')));
+    await p.close();
+  });
+
+  await check('live words: no final words in time → lost (asked again), never interim used as final', async () => {
+    const p = await fresh(fakeLive('never-final'));
+    assert.equal(await p.evaluate(([u, s]) => { const r = go(1); vimoMic.expectLive(1); vimoMic.connectLive(1, u, 'tok', s); return r; }, [URL_OK, SETUP]), 'ready');
+    await p.waitForFunction(() => log.some((e) => e.type === 'live' && e.kind === 'lost'), null, { timeout: 12000 });
+    const events = await liveEvents(p);
+    assert.ok(events.some((e) => e.startsWith('partial:')));
+    assert.ok(!events.some((e) => e.startsWith('final')));
+    assert.ok(events.includes('state:failed'), 'late words cannot leak into the next sentence: batch from now on');
+    await p.waitForFunction(() => segments.some((s) => s.live === false), null, { timeout: 10000 });
+    await p.close();
+  });
+
+  await check('live words: bad ticket URL or setup is refused without opening a socket', async () => {
+    const p = await fresh(fakeLive('normal'));
+    assert.equal(await p.evaluate(() => { const r = go(1); vimoMic.expectLive(1); return r; }), 'ready');
+    assert.equal(await p.evaluate((s) => vimoMic.connectLive(1, 'wss://evil.example.com/ws/x', 'tok', s), SETUP), false);
+    assert.equal(await p.evaluate(() => typeof window.ws), 'undefined');
+    assert.equal(await p.evaluate(() => vimoMic.liveState(1)), 'failed');
+    await p.close();
+  });
+
+  await check('live words: while VIMO speaks (gate) nothing is sent and the half sentence is dropped', async () => {
+    const p = await fresh(fakeLive('normal'));
+    assert.equal(await p.evaluate(([u, s]) => { const r = go(1); vimoMic.expectLive(1); vimoMic.connectLive(1, u, 'tok', s); return r; }, [URL_OK, SETUP]), 'ready');
+    await p.waitForFunction(() => log.some((e) => e.type === 'live' && e.state === 'open'), null, { timeout: 5000 });
+    await p.evaluate(() => vimoMic.gate(1, true));
+    const before = await p.evaluate(() => ws.sent.filter((m) => m.realtimeInput && m.realtimeInput.audio).length);
+    await p.waitForTimeout(3500);
+    assert.equal(await p.evaluate(() => ws.sent.filter((m) => m.realtimeInput && m.realtimeInput.audio).length), before);
+    assert.ok(!(await liveEvents(p)).some((e) => e.startsWith('final') || e === 'lost'));
+    await p.close();
+  });
+
+  await check('a full entry ends the sentence sooner (endSilence), clamped to a safe pause', async () => {
+    const timeOf = async (short) => {
+      const p = await fresh();
+      await p.evaluate((sh) => {
+        window.ev = (j) => { const e = JSON.parse(j); window.log.push(e); if (sh && e.type === 'speech' && e.on) setTimeout(() => vimoMic.endSilence(e.gen, 10), 50); };
+      }, short);
+      assert.equal(await p.evaluate(() => go(1)), 'ready');
+      await p.waitForFunction(() => log.some((e) => e.type === 'speech' && !e.on), null, { timeout: 8000 });
+      const ms = await p.evaluate(() => { const on = log.find((e) => e.type === 'speech' && e.on); const off = log.find((e) => e.type === 'speech' && !e.on); return off.t - on.t; });
+      await p.close();
+      return ms;
+    };
+    const normal = await timeOf(false);
+    const quick = await timeOf(true);
+    // Asked for 10 ms, clamped to 450 ms: about 550 ms sooner, not ~990 ms.
+    assert.ok(normal - quick > 350 && normal - quick < 800, `normal ${normal} ms, quick ${quick} ms`);
   });
 
   await browser.close();

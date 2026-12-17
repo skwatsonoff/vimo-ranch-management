@@ -27,6 +27,12 @@ class CaptureVoiceEngine implements VoiceEngine {
         if (!_closed) _results.add(VoiceHeard(text, isFinal: true));
       }),
     );
+    // Live words: interim text for display (never acted on by itself).
+    _subs.add(
+      controller.partials.listen((text) {
+        if (!_closed) _results.add(VoiceHeard(text));
+      }),
+    );
     _subs.add(
       controller.levels.listen((l) {
         if (!_closed) _levels.add(l);
