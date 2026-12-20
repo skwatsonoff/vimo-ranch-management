@@ -309,11 +309,12 @@ function doPost(event) {
   try {
     const body = JSON.parse(event.postData.contents);
     const op = body.op;
-    if (!['status', 'milk', 'hear', 'live', 'example', 'sample', 'lessons', 'consent', 'deleteMine'].includes(op)) {
+    if (!['voiceLines', 'voiceLine', 'status', 'milk', 'hear', 'live', 'example', 'sample', 'lessons', 'consent', 'deleteMine'].includes(op)) {
       return response({error: 'input'});
     }
     const who = authenticate(body);
     if (!who) return response({error: 'access'});
+    if (op === 'voiceLines' || op === 'voiceLine') return response(voiceRequest(who, body));
     if (op === 'status') return response(status(who));
     if (op === 'milk') return response(parseMilk(who, body));
     if (op === 'hear') return response(hear(who, body));
@@ -349,6 +350,8 @@ function status(who) {
     geminiSwitch: prop('GEMINI_ENABLED') === 'true',
     // Live words while speaking (VIMO Voice 2.0). Off unless the owner sets
     // GEMINI_LIVE_ENABLED too; the app also keeps its own switch, off by default.
+    ttsSwitch: prop('GEMINI_ENABLED') === 'true' && prop('GEMINI_TTS_ENABLED') === 'true',
+    ttsVoice: prop('GEMINI_TTS_VOICE'),
     liveSwitch: prop('GEMINI_ENABLED') === 'true' && prop('GEMINI_LIVE_ENABLED') === 'true',
     model: GEMINI_MODEL,
     canRecord: who.canRecord,
@@ -708,6 +711,7 @@ function reserve(who, kind) {
     const kinds = {
       text: {prefix: 'GEMINI_COUNT_', ranch: 'GEMINI_RANCH_DAILY', global: 'GEMINI_GLOBAL_DAILY', r: 40, g: 150},
       audio: {prefix: 'GEMINI_AUDIO_COUNT_', ranch: 'GEMINI_AUDIO_RANCH_DAILY', global: 'GEMINI_AUDIO_GLOBAL_DAILY', r: 300, g: 1000},
+      tts: {prefix: 'GEMINI_TTS_COUNT_', ranch: 'GEMINI_TTS_RANCH_DAILY', global: 'GEMINI_TTS_GLOBAL_DAILY', r: 60, g: 200},
       live: {prefix: 'GEMINI_LIVE_COUNT_', ranch: 'GEMINI_LIVE_RANCH_DAILY', global: 'GEMINI_LIVE_GLOBAL_DAILY', r: 120, g: 400},
     };
     const k = kinds[kind] || kinds.text;
@@ -719,6 +723,7 @@ function reserve(who, kind) {
     const globalLimit = Number(prop(k.global) || k.g);
     const ranchUsed = Number(prop(ranchKey) || 0);
     const globalUsed = Number(prop(globalKey) || 0);
+    if (![ranchLimit,globalLimit,ranchUsed,globalUsed].every(n => Number.isSafeInteger(n) && n >= 0)) return false;
     if (ranchUsed >= ranchLimit || globalUsed >= globalLimit) return false;
     if (!globalUsed) {
       // First call today: drop older day counters so properties stay small.
@@ -1066,4 +1071,304 @@ function checkLiveSetup() {
   say(issued, 'Google issued a one-use live token (HTTP ' + status + ')' + why);
   console.log(good ? 'READY: live words can be switched on in the app.' : 'NOT READY: send the FIX line to Claude.');
   return good;
+}
+
+// Mirror of assets/voice/catalogue.json. Only IDs cross the network.
+const voiceCatalogue = [
+  {
+    "id": "line00",
+    "ta": "தயார். ஹே விமோ சொல்லுங்க.",
+    "emotion": "warm"
+  },
+  {
+    "id": "line01",
+    "ta": "கேட்கிறேன். மாடும் லிட்டரும் சொல்லுங்க.",
+    "emotion": "warm"
+  },
+  {
+    "id": "line02",
+    "ta": "ம்ம்?",
+    "emotion": "curious"
+  },
+  {
+    "id": "line03",
+    "ta": "சரி, சேர்க்கல. மறுபடியும் சொல்லுங்க.",
+    "emotion": "warm"
+  },
+  {
+    "id": "line04",
+    "ta": "சரி, அப்படியே இருக்கு.",
+    "emotion": "warm"
+  },
+  {
+    "id": "line05",
+    "ta": "சரி, விட்டுட்டேன்.",
+    "emotion": "warm"
+  },
+  {
+    "id": "line06",
+    "ta": "ஒவ்வொரு மாட்டின் பெயரையும் லிட்டரையும் தனித்தனியாகச் சொல்லுங்க.",
+    "emotion": "warm"
+  },
+  {
+    "id": "line07",
+    "ta": "இது பால் விற்பனை போல இருக்கு. இங்கே கறந்த பால் மட்டும் பதிவாகும். மாடு பெயரும் லிட்டரும் சொல்லுங்க.",
+    "emotion": "warm"
+  },
+  {
+    "id": "line08",
+    "ta": "எந்த மாடு?",
+    "emotion": "curious"
+  },
+  {
+    "id": "line09",
+    "ta": "இன்னும் எதுவும் சேர்க்கல.",
+    "emotion": "warm"
+  },
+  {
+    "id": "line10",
+    "ta": "நீக்கிட்டேன்.",
+    "emotion": "neutral"
+  },
+  {
+    "id": "line11",
+    "ta": "சரியா கேட்கல. இன்னொரு தடவை சொல்லுங்க.",
+    "emotion": "neutral"
+  },
+  {
+    "id": "line12",
+    "ta": "எதுவும் பதிவாகல.",
+    "emotion": "neutral"
+  },
+  {
+    "id": "line13",
+    "ta": "தொடர்கிறேன். ஹே விமோ சொல்லுங்க.",
+    "emotion": "neutral"
+  },
+  {
+    "id": "line14",
+    "ta": "சொல்லுங்க, எந்த மாட்டுக்கு பால் பதிவு பண்ணணும்?",
+    "emotion": "curious"
+  },
+  {
+    "id": "line15",
+    "ta": "கண்மணிக்கு எத்தனை லிட்டர்?",
+    "emotion": "curious"
+  },
+  {
+    "id": "line16",
+    "ta": "ஐந்து லிட்டர்தானே?",
+    "emotion": "curious"
+  },
+  {
+    "id": "line17",
+    "ta": "சரிங்க, கண்மணிக்கு ஐந்து லிட்டர் சேர்த்துட்டேன்.",
+    "emotion": "neutral"
+  },
+  {
+    "id": "line18",
+    "ta": "கொஞ்சம் தெளிவா சொல்ல முடியுமா?",
+    "emotion": "curious"
+  },
+  {
+    "id": "line19",
+    "ta": "இன்னொரு மாடு இருக்கா?",
+    "emotion": "curious"
+  },
+  {
+    "id": "line20",
+    "ta": "இன்டர்நெட் சரியா கிடைக்கல. கையால பதிவு பண்ணலாம்.",
+    "emotion": "neutral"
+  },
+  {
+    "id": "line21",
+    "ta": "இன்றைய இலவச AI அளவு முடிந்தது. கையால பதிவு பண்ணலாம்.",
+    "emotion": "neutral"
+  },
+  {
+    "id": "line22",
+    "ta": "எத்தனை லிட்டர்?",
+    "emotion": "curious"
+  },
+  {
+    "id": "line23",
+    "ta": "மறுபடியும் சொல்லுங்க.",
+    "emotion": "neutral"
+  },
+  {
+    "id": "line24",
+    "ta": "வாங்க, ஆரம்பிக்கலாம்.",
+    "emotion": "neutral"
+  },
+  {
+    "id": "line25",
+    "ta": "சரிங்க.",
+    "emotion": "neutral"
+  },
+  {
+    "id": "line26",
+    "ta": "சேர்க்கவா?",
+    "emotion": "curious"
+  },
+  {
+    "id": "line27",
+    "ta": "நீக்கவா?",
+    "emotion": "curious"
+  },
+  {
+    "id": "line28",
+    "ta": "மாட்டுப் பெயரைச் சொல்லுங்க.",
+    "emotion": "neutral"
+  },
+  {
+    "id": "line29",
+    "ta": "காலை பதிவா?",
+    "emotion": "curious"
+  },
+  {
+    "id": "line30",
+    "ta": "மாலை பதிவா?",
+    "emotion": "curious"
+  },
+  {
+    "id": "line31",
+    "ta": "மதிய பதிவா?",
+    "emotion": "curious"
+  },
+  {
+    "id": "line32",
+    "ta": "கொஞ்சம் பொறுங்க.",
+    "emotion": "neutral"
+  },
+  {
+    "id": "line33",
+    "ta": "சேமிச்சாச்சு.",
+    "emotion": "neutral"
+  },
+  {
+    "id": "line34",
+    "ta": "சேமிக்க முடியல. மறுபடியும் முயற்சி பண்ணுங்க.",
+    "emotion": "neutral"
+  },
+  {
+    "id": "line35",
+    "ta": "இந்த மாட்டுக்கு ஏற்கனவே பதிவு இருக்கு.",
+    "emotion": "neutral"
+  },
+  {
+    "id": "line36",
+    "ta": "கையால பதிவு பண்ணலாம்.",
+    "emotion": "neutral"
+  },
+  {
+    "id": "line37",
+    "ta": "மைக் அனுமதி தேவை.",
+    "emotion": "neutral"
+  },
+  {
+    "id": "line38",
+    "ta": "அடுத்து சொல்லுங்க.",
+    "emotion": "neutral"
+  },
+  {
+    "id": "line39",
+    "ta": "கேட்கிறேன்.",
+    "emotion": "neutral"
+  },
+  {
+    "id": "line40",
+    "ta": "முடிச்சிடலாமா?",
+    "emotion": "curious"
+  },
+  {
+    "id": "line41",
+    "ta": "பதிவை சரி பாருங்க.",
+    "emotion": "neutral"
+  }
+];
+const timbres = ['Sulafat','Achird','Vindemiatrix','Leda','Aoede','Despina'];
+function voiceConfig() {
+  const model = prop('GEMINI_TTS_MODEL') || 'gemini-3.8-flash-tts';
+  const voice = prop('GEMINI_TTS_VOICE');
+  if (prop('GEMINI_TTS_ENABLED') !== 'true' || prop('GEMINI_ENABLED') !== 'true' ||
+      !['gemini-3.8-flash-tts','gemini-3.8-flash-lite-tts'].includes(model)) return null;
+  return {model,voice};
+}
+function voiceRequest(who, body) {
+  if (!who.canRecord) return {error:'access'};
+  const config = voiceConfig();
+  if (!config) return {error:'off'};
+  if (body.geminiVoiceOptIn !== true) return {error:'consent'};
+  const root = ranchFolder(who);
+  if (consentRecord(root,who).geminiVoice !== true) return {error:'consent'};
+  if (body.text !== undefined || body.audio !== undefined) return {error:'input'};
+  const line = voiceCatalogue.find(l => l.id === body.id);
+  if (body.audition) {
+    if (who.role !== 'Admin' || !voiceCatalogue.slice(14,19).includes(line)) return {error:'access'};
+    config.voice = body.audition;
+  }
+  if (!timbres.includes(config.voice)) return {error:'voice'};
+  const key = freeGeminiKey();
+  if (!key) return {error:'billing'};
+  const dir = child(root,'VIMO voice lines');
+  if (body.op === 'voiceLines') return {voice:config.voice,model:config.model,
+    ids:voiceCatalogue.filter(l=>dir.getFilesByName(voiceFile(l,config)).hasNext()).map(l=>l.id)};
+  if (!line || line.ta.length > 120) return {error:'input'};
+  return renderVoice(who,dir,line,config,key,body.cachedOnly === true);
+}
+function voiceFile(line,c) {
+  return sha256Hex([line.id,line.ta,c.voice,c.model].join('/'))+'.json';
+}
+function renderVoice(who,dir,line,c,key,cachedOnly) {
+  const name = voiceFile(line,c);
+  const hit = readJson(dir,name);
+  if (hit && hit !== 'corrupt') return hit;
+  if (cachedOnly) return {error:'missing'};
+  if (!reserve(who,'tts')) return {error:'quota'};
+  const r = fetchJson('https://generativelanguage.googleapis.com/v1beta/interactions',{
+    method:'post',contentType:'application/json',headers:{'x-goog-api-key':key},
+    payload:JSON.stringify({model:c.model,store:false,
+      input:[{type:'user_input',content:[{type:'text',text:line.ta,annotations:[
+        {type:'speech_metadata',style:'Warm modern conversational Tamil, friendly young woman, clear pronunciation and gentle pace, no strong regional accent. '+line.emotion}]}]}],
+      response_format:{type:'audio'},generation_config:{speech_config:[{voice:c.voice}]}})
+  });
+  if (r.status === 429) return {error:'quota'};
+  if (r.status !== 200) return {error:'unavailable'};
+  const out = (r.data.steps||[]).filter(s=>s.type==='model_output')
+    .flatMap(s=>s.content||[]).find(x=>x.type==='audio');
+  if (!out || typeof out.data !== 'string' || out.data.length > 900000) return {error:'audio'};
+  const b = Utilities.base64Decode(out.data);
+  const num = i => (b[i]&255)+256*(b[i+1]&255);
+  if (b.length<=44 || String.fromCharCode(...b.slice(0,4))!=='RIFF' ||
+      String.fromCharCode(...b.slice(8,12))!=='WAVE' || num(20)!==1 || num(22)!==1 ||
+      num(24)!==24000 || num(26)!==0 || num(34)!==16) return {error:'audio'};
+  const result = {id:line.id,voice:c.voice,model:c.model,hash:sha256Hex(line.ta),wav:out.data};
+  writeOnce(dir,name,JSON.stringify(result));
+  return result;
+}
+function checkVoiceSetup() {
+  const c=voiceConfig();
+  const ok=!!(c && timbres.includes(c.voice) && prop('VIMO_DRIVE_FOLDER_ID') && freeGeminiKey());
+  console.log(ok?'READY configuration only, audition to check playback':'FIX switches, chosen voice, Drive or free project');
+  return ok;
+}
+// Editor-only. Use the same opaque ranch hash as ranchFolder. No client override.
+function generateVoiceLines() {
+  const id=prop('VIMO_TTS_RANCH_ID');
+  if (!/^[a-z0-9_-]{1,80}$/.test(id) || !checkVoiceSetup()) return false;
+  const who={ranch:sha256Hex(prop('FIREBASE_PROJECT_ID')+'/ranch/'+id).slice(0,32)};
+  const dir=child(ranchFolder(who),'VIMO voice lines');
+  const c=voiceConfig();
+  let made=0;
+  for (const line of voiceCatalogue) {
+    if (dir.getFilesByName(voiceFile(line,c)).hasNext()) continue;
+    const key=freeGeminiKey();
+    if (!key) return false;
+    const reply=renderVoice(who,dir,line,c,key,false);
+    if (reply.error) { console.log(reply.error); return false; }
+    if (++made>=5) break;
+    Utilities.sleep(1500);
+  }
+  console.log('Generated '+made+' lines');
+  return true;
 }

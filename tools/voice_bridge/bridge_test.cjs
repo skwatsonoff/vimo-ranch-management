@@ -655,6 +655,66 @@ check('checkLiveSetup: reports each live check, never logs the key or the token'
   assert.equal(w.runtime.checkLiveSetup(), false, 'switch off');
 });
 
+const lineRequest = {op:'voiceLine',id:'line01',geminiVoiceOptIn:true};
+function voiceWorld(){
+  const w=makeWorld();
+  Object.assign(w.props,{GEMINI_TTS_ENABLED:'true',GEMINI_TTS_VOICE:'Leda'});
+  w.post({op:'consent',geminiVoice:true});
+  const original=w.runtime.UrlFetchApp.fetch;
+  w.synth=0;
+  w.runtime.UrlFetchApp.fetch=(url,options)=>{
+    if (!url.endsWith('/interactions')) return original(url,options);
+    w.synth++;
+    const payload=JSON.parse(options.payload);
+    assert.equal(payload.store,false);
+    const b=Buffer.alloc(124);
+    b.write('RIFF');b.write('WAVE',8);b.writeUInt16LE(1,20);b.writeUInt16LE(1,22);
+    b.writeUInt16LE(24000,24);b.writeUInt16LE(16,34);
+    return {getResponseCode:()=>w.ttsCode||200,getContentText:()=>JSON.stringify({
+      steps:[{type:'model_output',content:[{type:'audio',data:b.toString('base64')}]}]})};
+  };
+  return w;
+}
+check('TTS disabled by default, server consent and membership required',()=>{
+  const w=makeWorld();
+  assert.equal(w.post(lineRequest).error,'off');
+  w.props.GEMINI_TTS_ENABLED='true';
+  assert.equal(w.post(lineRequest).error,'consent');
+  assert.equal(w.post({...lineRequest,idToken:''}).error,'access');
+  assert.equal(w.post({...lineRequest,ranchId:'elsewhere'}).error,'consent');
+});
+check('TTS rejects free text, invalid voices, viewer, billing and unknown models',()=>{
+  for(const mutate of [w=>w.billing={billingEnabled:true},w=>w.props.GEMINI_TTS_MODEL='unknown',
+    w=>w.props.GEMINI_TTS_VOICE='unlisted',w=>{w.member.role='Viewer';w.cache={};}]){
+    const w=voiceWorld();mutate(w);
+    assert.ok(w.post(lineRequest).error);assert.equal(w.synth,0);
+  }
+  const w=voiceWorld();
+  for(const extra of [{id:'other'},{text:'no'},{audition:'Leda'},{geminiVoiceOptIn:false}]){
+    assert.ok(w.post({...lineRequest,...extra}).error);
+  }
+  assert.equal(w.synth,0);
+});
+check('TTS Drive cache, both quotas and 429 no retry',()=>{
+  for(const limit of ['RANCH','GLOBAL']){
+    const w=voiceWorld();w.props['GEMINI_TTS_'+limit+'_DAILY']='1';
+    assert.ok(w.post(lineRequest).wav);
+    assert.ok(w.post(lineRequest).wav);
+    assert.deepEqual(w.post({...lineRequest,op:'voiceLines'}).ids,['line01']);
+    assert.equal(w.post({...lineRequest,id:'line02'}).error,'quota');
+    assert.equal(w.synth,1);
+  }
+  const w=voiceWorld();w.ttsCode=429;
+  assert.equal(w.post(lineRequest).error,'quota');assert.equal(w.synth,1);
+});
+check('TTS bridge matches Flutter catalogue and public audition text',()=>{
+  const catalogue=JSON.parse(fs.readFileSync(path.join(__dirname,'../../assets/voice/catalogue.json')));
+  const w=voiceWorld();
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(voiceCatalogue)',w.runtime)),catalogue);
+  assert.ok(catalogue.length>=40 && catalogue.every(l=>l.ta.length<=120 && /[அ-ஹ]/.test(l.ta)));
+  w.member.role='Admin';w.cache={};
+  assert.equal(w.post({...lineRequest,id:'line14',audition:'Sulafat'}).voice,'Sulafat');
+});
 for (const r of results) console.log(r.join(' | '));
 const failed = results.filter(r => r[0] === 'FAIL').length;
 console.log(`voice bridge: ${results.length - failed} passed, ${failed} failed`);
