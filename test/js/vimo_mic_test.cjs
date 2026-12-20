@@ -450,6 +450,47 @@ async function check(name, fn) {
     assert.ok(normal - quick > 350 && normal - quick < 800, `normal ${normal} ms, quick ${quick} ms`);
   });
 
+  await check('real Web Audio start, cancel and silence rejection on the original mic graph',async()=>{
+    const p=await fresh();
+    assert.equal(await p.evaluate(()=>go(1)),'ready');
+    const stats=await p.evaluate(async base64=>{
+      vimoMic.configureCapture(false);
+      const wav=Uint8Array.from(atob(base64),s=>s.charCodeAt(0));
+      const silent=wav.slice();silent.fill(0,44);
+      const events=[];
+      const first=await vimoMic.playClip('தமிழ்','ta-IN','',silent,()=>events.push('bad'),false);
+      const second=await vimoMic.playClip('தமிழ்','ta-IN','',wav,ms=>{
+        events.push(ms);
+        vimoMic.stopClip();
+      },false);
+      navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
+      const phase=vimoMic.phase();
+      vimoMic.stop(1,'end');
+      return [first,second,events,phase];
+    },syntheticWav().toString('base64'));
+    assert.deepEqual(stats,['failed','cancelled',[3000],'ready']);
+    await p.close();
+  });
+  await check('missing Tamil cannot select an English voice, late start stays cancelled',async()=>{
+    const p=await fresh();
+    const result=await p.evaluate(async()=>{
+      const audio=[];
+      let voices=[{name:'English',lang:'en-IN'}],request;
+      Object.defineProperty(window,'speechSynthesis',{value:{
+        getVoices:()=>voices,cancel(){},speak(u){ request=u; }
+      }});
+      Object.defineProperty(window,'SpeechSynthesisUtterance',{value:class{}});
+      const say=()=>vimoMic.playClip('மாடு','ta-IN','',new Uint8Array(),()=>audio.push(true),false);
+      const missing=await say();
+      const count=request?1:0;
+      voices.push({name:'Tamil',lang:'ta_IN'});
+      const timeout=await say();
+      request.onstart();request.onend();
+      return [missing,count,timeout,audio.length,request.voice.name];
+    });
+    assert.deepEqual(result,['failed',0,'failed',0,'Tamil']);
+    await p.close();
+  });
   await browser.close();
   server.close();
   for (const r of results) console.log(r.join(' | '));
