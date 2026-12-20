@@ -44,16 +44,19 @@ async function list(dir) {
   }))).flat();
 }
 
+// Include tier art in the version hash, but install none until the renderer
+// chooses a tier. Keep rollback media available until owner graduation.
+const atlases=(await list('assets')).filter(path=>path.includes('/mascot/atlas/')).sort();
 const paths = [
   'index.html', 'flutter_bootstrap.js', 'main.dart.js', 'manifest.json',
   'version.json', 'apple-touch-icon.png', 'favicon.png',
   'vimo_mic.js', 'firebase-sdk.js',
   ...(await list('firebase-sdk')),
-  ...(await list('assets')).filter(path => !path.endsWith('/NOTICES')),
+  ...(await list('assets')).filter(path => !path.endsWith('/NOTICES') && !atlases.includes(path)),
   ...(await list('icons')),
   ...(await list('canvaskit')).filter(path => /\/canvaskit\.(js|wasm)$/.test(path)),
 ].sort();
 const digest = createHash('sha256');
-for (const path of paths) digest.update(await readFile(join(build, path)));
+for (const path of [...paths,...atlases]) digest.update(await readFile(join(build, path)));
 await writeFile(join(build, 'vimo-shell.js'),
-  `self.vimoShell = ${JSON.stringify({ version: digest.digest('hex').slice(0, 16), paths })};\n`);
+  `self.vimoShell = ${JSON.stringify({ version: digest.digest('hex').slice(0, 16), paths, atlases })};\n`);

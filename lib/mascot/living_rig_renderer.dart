@@ -37,6 +37,10 @@ class _LivingRigState extends State<LivingRigRenderer> with SingleTickerProvider
   ui.Image? image;
   RigPainter? painter;
   int epoch=0,last=0;
+  RenderTier? fallback;
+  RenderTier get tier=>fallback??widget.tier;
+  final intervals=<int>[];
+  bool measured=false;
   bool visible=true,foreground=true,reduced=false;
   void _event(){
     final event=widget.events?.value;
@@ -51,7 +55,8 @@ class _LivingRigState extends State<LivingRigRenderer> with SingleTickerProvider
     WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_load();});
   }
   Future<void> _load() async {
-    final token=++epoch,tier=widget.tier;
+    final token=++epoch;
+    final tier=this.tier;
     try{
       final model=RigModel.parse(await rootBundle.loadString('assets/mascot/rig/vimo_pair.rig.json'),tier);
       final bytes=await rootBundle.load('assets/mascot/atlas/${tier.name}/vimo_pair_0.webp');
@@ -75,7 +80,12 @@ class _LivingRigState extends State<LivingRigRenderer> with SingleTickerProvider
     super.didUpdateWidget(oldWidget);
     director.update(widget.state);
     if(widget.state!=VoiceState.speaking){pose.jaw=pose.rounded=0;}
-    if(widget.tier!=oldWidget.tier)_load();
+    if(widget.tier!=oldWidget.tier){
+      fallback=null;
+      intervals.clear();
+      measured=false;
+      _load();
+    }
     if(oldWidget.events!=widget.events){
       oldWidget.events?.removeListener(_event);
       widget.events?.addListener(_event);
@@ -101,7 +111,20 @@ class _LivingRigState extends State<LivingRigRenderer> with SingleTickerProvider
   void _frame(Duration elapsed){
     final delta=elapsed.inMicroseconds-last;
     if(delta<=0)return;
-    if(widget.tier==RenderTier.low && priority(director.state)>2 &&
+    if(!measured && widget.measure==null && tier!=RenderTier.low){
+      intervals.add(delta);
+      if(elapsed.inSeconds>=5 && intervals.length>60){
+        measured=true;
+        intervals.sort();
+        final p95=intervals[(intervals.length*.95).floor()];
+        intervals.clear();
+        if(p95>24000){
+          fallback=p95>34000 || tier==RenderTier.mid?RenderTier.low:RenderTier.mid;
+          _load();
+        }
+      }
+    }
+    if(tier==RenderTier.low && priority(director.state)>2 &&
         director.gesture==null && delta<32000)return;
     last=elapsed.inMicroseconds;
     widget.measure?.call(delta/1000);
@@ -114,7 +137,7 @@ class _LivingRigState extends State<LivingRigRenderer> with SingleTickerProvider
       pose.jaw=pose.rounded=0;
     }
     pose.tiltAdjust=widget.tilt;
-    pose.advance(director,widget.tier,(delta/1000000).clamp(0,.05),
+    pose.advance(director,tier,(delta/1000000).clamp(0,.05),
         (widget.meter?.value??0)/10,reduced);
     repaint.value++;
   }

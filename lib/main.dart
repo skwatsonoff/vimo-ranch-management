@@ -7573,6 +7573,7 @@ ThemeData appleTheme() {
     fontWeight: weight,
     letterSpacing: apple ? null : tracking,
     fontFamily: family,
+    fontFamilyFallback: const ['NotoSansTamil'],
   );
   final text = (dark ? typography.white : typography.black)
       .merge(
@@ -7642,6 +7643,7 @@ ThemeData appleTheme() {
     platform: TargetPlatform.iOS,
     brightness: dark ? Brightness.dark : Brightness.light,
     fontFamily: family,
+    fontFamilyFallback: const ['NotoSansTamil'],
     colorScheme: scheme,
     scaffoldBackgroundColor: Ink.canvasTop,
     canvasColor: Ink.canvasTop,

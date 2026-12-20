@@ -4,6 +4,7 @@ const cachePrefix = 'vimo-shell-';
 const cacheName = cachePrefix + self.vimoShell.version;
 const root = self.registration.scope;
 const paths = new Set(self.vimoShell.paths.map(path => new URL(path, root).href));
+const atlases = new Set((self.vimoShell.atlases || []).map(path=>new URL(path,root).href));
 const index = new URL('index.html', root).href;
 
 self.addEventListener('install', event => {
@@ -33,6 +34,19 @@ self.addEventListener('fetch', event => {
       url.pathname.startsWith(scope.pathname + '__/')) return;
   url.search = '';
   const key = request.mode === 'navigate' ? index : url.href;
+  if (atlases.has(key)) {
+    event.respondWith((async()=>{
+      const cache=await caches.open(cacheName);
+      const hit=await cache.match(key);
+      if(hit)return hit;
+      const response=await fetch(request);
+      if(response.ok && (response.headers.get('content-type')||'').startsWith('image/')){
+        try {await cache.put(key,response.clone());} catch (_) {}
+      }
+      return response;
+    })());
+    return;
+  }
   if (!paths.has(key)) return;
   event.respondWith((async () => {
     const cache = await caches.open(cacheName);
