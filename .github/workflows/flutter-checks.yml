@@ -1,7 +1,7 @@
 name: Flutter checks
 on:
   push:
-    branches: ['claude/**']
+    branches: ['claude/**', 'astra/vimo-living-companion']
   workflow_dispatch:
 permissions:
   contents: read
