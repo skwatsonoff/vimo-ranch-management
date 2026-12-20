@@ -189,7 +189,18 @@ Future<void>? _driveSync;
 /// into memory. Failure leaves voice and milk saving working.
 Future<void> refreshVoiceLessons() async {
   final bridge = _VoiceBridge.current;
-  if (bridge == null || _driveSync != null) return;
+  if (bridge == null) return;
+  // A cold start and Voice Milk can race. The second caller must not
+  // inspect the AI opt-in flags before the first fetch has finished.
+  final pending = _driveSync;
+  if (pending != null) {
+    try {
+      await pending;
+    } catch (_) {
+      // The original request records the connection error below.
+    }
+    return;
+  }
   final request = bridge.refresh();
   _driveSync = request;
   try {

@@ -468,7 +468,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   final List<StreamSubscription<Object?>> _engineSubs = [];
 
   /// Cancels listening without waiting (the engine may not exist yet).
-  Future<void> _cancelEar() async => _engine?.cancel();
+  Future<void> _cancelEar() async {
+    _recognizerWatch?.cancel();
+    await _engine?.cancel();
+  }
   final FlutterTts _tts = FlutterTts();
   final ScrollController _scroll = ScrollController();
   late final AnimationController _breath = AnimationController(
@@ -517,6 +520,23 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   List<String> _speakerNames = const [];
   bool _foreground = true;
   bool _connectingMic = false;
+  Timer? _recognizerWatch;
+  int _startFailures = 0;
+
+  // Some native recognizers finish a listen interval without sending done.
+  // Only the system recognizer is recycled. Web capture owns one stream.
+  void _watchRecognizer(VoiceEngine engine) {
+    _recognizerWatch?.cancel();
+    if (engine is! SystemSpeechEngine || !_foreground || !_running) return;
+    _recognizerWatch = Timer(const Duration(seconds: 59), () async {
+      if (!mounted || !_foreground || !_running || _report || _speaking ||
+          _geminiBusy || _micError != null || engine != _engine) return;
+      try {
+        await engine.cancel().timeout(const Duration(seconds: 1));
+      } catch (_) {}
+      if (mounted && engine == _engine) _scheduleListen();
+    });
+  }
   String _lastFinal = '';
   DateTime _lastFinalAt = DateTime.fromMillisecondsSinceEpoch(0);
   int _errorStreak = 0;
@@ -686,6 +706,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _quietly(_tts.stop);
     _keepAwake(false);
     _speechEpoch++;
+    _recognizerWatch?.cancel();
     _level.dispose();
     _breath.dispose();
     _hear.dispose();
@@ -732,6 +753,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         }
         return;
       }
+      _recognizerWatch?.cancel();
       _restart?.cancel();
       _sleep?.cancel();
       _settle?.cancel();
@@ -866,7 +888,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   Future<void> _resumeMic() async {
     if (!await _checkMic(ask: false)) return;
-    if (!mounted || _report) return;
+    if (!mounted || !_foreground || _report) return;
     if (!_initialised) {
       await _start();
       return;
@@ -1077,7 +1099,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         // calls just to listen for it).
         _wake(silent: true);
         _say(const _Say(
-          'சரிங்க, மாடும் லிட்டரும் சொல்லுங்க.',
+          'கேட்கிறேன். மாடும் லிட்டரும் சொல்லுங்க.',
           'Ketkiren. Maadum litre-um sollunga.',
           'Listening. Say the cow and the litres.',
         ));
@@ -1115,10 +1137,11 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   Future<void> _setupVoice() async {
     try {
-      await _tts.awaitSpeakCompletion(true);
-      await _tts.setPitch(1.0);
-      await _tts.setVolume(1.0);
-      final available = await _tts.isLanguageAvailable('ta-IN');
+      await _tts.awaitSpeakCompletion(true).timeout(const Duration(seconds: 1));
+      const setup = Duration(seconds: 1);
+      await _tts.setPitch(1.0).timeout(setup);
+      await _tts.setVolume(1.0).timeout(setup);
+      final available = await _tts.isLanguageAvailable('ta-IN').timeout(setup);
       _tamilVoice = available == true || available == 1;
       await _chooseSpeaker();
     } catch (_) {
@@ -1134,7 +1157,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         for (final v in voices.whereType<Map>())
           if (preferredTamilVoice([v], '') != null) '${v['name']}',
       }.toList();
-      final best = preferredTamilVoice(voices, settingText('vimoTamilSpeaker', ''));
+      final best = preferredTamilVoice(voices, settingText(accountSetting('vimoTamilSpeaker'), ''));
       if (best != null) {
         _tamilSpeaker = best;
         _tamilVoice = true;
@@ -1156,7 +1179,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   void _scheduleListen([Duration delay = const Duration(milliseconds: 300)]) {
     _restart?.cancel();
-    if (!_running || _report || _geminiBusy) return;
+    if (!mounted || !_foreground || !_running || _report || _geminiBusy) return;
     _restart = Timer(delay, _listen);
   }
 
@@ -1183,12 +1206,27 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         pauseFor: const Duration(seconds: 12),
         listenFor: const Duration(seconds: 55),
       ).timeout(const Duration(seconds: 8));
+      if (!mounted || !_foreground || !_running || engine != _engine || _report) {
+        if (engine == _engine) _quietly(engine.cancel);
+        return;
+      }
+      _startFailures = 0;
+      _watchRecognizer(engine);
       if (!_engineFactsLogged) {
         _engineFactsLogged = true;
         VoiceDiagnostics.log('engine_facts', engine.facts);
       }
     } catch (_) {
-      _scheduleListen(const Duration(seconds: 1));
+      if (!mounted || !_foreground || engine != _engine || !_running) return;
+      if (++_startFailures >= 3) {
+        _startFailures = 0;
+        _quietly(engine.cancel);
+        setState(() => _micError = bi(
+          'Tap the microphone to try again', 'மீண்டும் முயல மைக்கைத் தட்டுங்க',
+        ));
+      } else {
+        _scheduleListen(Duration(seconds: _startFailures));
+      }
     } finally {
       _starting = false;
     }
@@ -1223,6 +1261,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     final listening = status == VoiceStatus.listening;
     if (!_foreground) return;
     if (listening != _listeningNow) setState(() => _listeningNow = listening);
+    if (!listening) _recognizerWatch?.cancel();
     if (!listening && !_speaking) {
       _scheduleListen(
         Duration(milliseconds: 250 + 250 * _errorStreak.clamp(0, 8)),
@@ -1318,6 +1357,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     if (!mounted || !_foreground || !_running || _speaking || _report) return;
     final words = result.text.trim();
     if (words.isEmpty || words == _consumed) return;
+    final engine = _engine;
+    if (engine is SystemSpeechEngine) _watchRecognizer(engine);
     _voiceActivity();
     final alternatives = [words, ...result.alternatives];
     _lastConfidence = result.confidence;
@@ -2646,9 +2687,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     final chosen = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
       builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        child: ListView(
+          shrinkWrap: true,
           children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(
@@ -2674,7 +2716,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
                 trailing: PopupMenuButton<String>(
                   tooltip: bi('Choose voice', 'குரலைத் தேர்ந்தெடுக்கவும்'),
                   onSelected: (name) async {
-                    await setSetting('vimoTamilSpeaker', name);
+                    await setSetting(accountSetting('vimoTamilSpeaker'), name);
                     if (!mounted) return;
                     await _chooseSpeaker();
                     if (context.mounted) Navigator.of(context).pop();
@@ -2714,9 +2756,11 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     );
     if (chosen == null || chosen == _locale || !mounted) return;
     await setSetting(_voiceLocaleKey, chosen);
+    if (!mounted) return;
     try {
       await _cancelEar();
     } catch (_) {}
+    if (!mounted) return;
     setState(() {
       _locale = chosen;
       _micError = null;

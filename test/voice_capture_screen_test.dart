@@ -239,6 +239,21 @@ void main() {
         await close(tester);
       };
 
+  scenarios['the iOS permission sheet does not cancel a pending start'] =
+      (tester) async {
+        await open(tester);
+        await tapAction(tester);
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        mic.ready();
+        await settle(tester);
+        expect(spoken.last, startsWith('கேட்கிறேன்.'));
+        expect(mic.calls.where((c) => c.startsWith('start:')).length, 1);
+        await close(tester);
+      };
+
   scenarios['speech that starts near the idle deadline keeps the same mic'] =
       (tester) async {
         await open(tester);
@@ -251,8 +266,8 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(seconds: 5));
         expect(mic.openGeneration, 1);
-        await hear(tester, 'கண்மணி அஞ்சு லிட்டர்');
-        expect(spoken.last, contains('5 லிட்டர் சேர்த்தேன்'));
+        await hear(tester, 'லட்சுமி');
+        expect(spoken.last, contains('எத்தனை லிட்டர்'));
         expect(mic.calls.where((c) => c.startsWith('start:')).length, 1);
         await close(tester);
       };
