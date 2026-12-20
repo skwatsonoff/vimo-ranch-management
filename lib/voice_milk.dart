@@ -552,12 +552,51 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   /// Ends a sentence once the words stop changing. Browsers mark nothing as
   /// final until the microphone stops, so VIMO decides itself, as Siri does.
-  Timer? _settle;
+  bool _resting=false;
+  bool get _adaptive => kIsWeb && !debugVoiceCapture;
+  bool get _soft => _adaptive && companionFlag('softIdle');
+  String _caption='';
+  bool _captionFinal=false;
+  void _showWords(String words,{bool done=false}){
+    _caption=words;
+    _captionFinal=done;
+  }
+  String get _mode {
+    if (_quotaBlocked) return _quotaText;
+    if (_captureNeed=='capture-offline') return 'இணையம் இல்லை';
+    if (_resting) return 'மைக் தயார் — பேசினால் எழுந்துவிடுவேன்';
+    if (_capture?.controller.liveState=='open' || (_capture==null && _partial.isNotEmpty)) {
+      return 'நேரலை எழுத்து';
+    }
+    return 'பேசி முடித்ததும் எழுத்து';
+  }
+  void _onset() {
+    if(!mounted || !_foreground || !_running)return;
+    _listenStartedAt=DateTime.now();
+    _firstWordsLogged=false;
+    if (_resting) {
+      _resting=false;
+      _wake(silent:true);
+    }
+    _voiceActivity();
+  }
+  bool _softPause(){
+    if (!_soft || _resting || _capture==null || !_running || _replyBusy ||
+        _speaking || _thinking || _geminiBusy || !captureSoftSleep(true)) return false;
+    _sleep?.cancel();
+    _offTopic=0;
+    _capture!.controller.endSpeaking();
+    setState((){_resting=true;_phase=_VoicePhase.sleeping;_partial='';});
+    final minutes=toInt(settingValue(accountSetting('softIdleMinutes'),5)).clamp(1,15);
+    _sleep=Timer(Duration(minutes:minutes),(){
+      if(mounted && _resting) _pauseCapture('paused-idle');
+    });
+    return true;
+  }
   DateTime? _listenStartedAt;
   bool _engineFactsLogged = false;
   bool _firstWordsLogged = false;
   double? _lastConfidence;
-  List<String> _pendingAlternatives = const [];
 
   /// The sentence already acted on in this listening session.
   String _consumed = '';
@@ -570,7 +609,9 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   /// service has no Tamil and is blocked in the Home Screen app.
   bool get _wantCapture =>
       debugVoiceCapture ||
-      (kIsWeb && _browserRuntime.appleMobile && webCaptureBackend() != null);
+      (kIsWeb && (_browserRuntime.appleMobile ||
+        (defaultTargetPlatform==TargetPlatform.android && companionFlag('captureEverywhere') &&
+         GeminiSpeechToText().configured)) && webCaptureBackend() != null);
 
   CaptureVoiceEngine? get _capture {
     final engine = _engine;
@@ -701,7 +742,6 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _running = false;
     _restart?.cancel();
     _sleep?.cancel();
-    _settle?.cancel();
     for (final sub in _engineSubs) {
       unawaited(sub.cancel());
     }
@@ -766,8 +806,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       _recognizerWatch?.cancel();
       _restart?.cancel();
       _sleep?.cancel();
-      _settle?.cancel();
-      _quietly(_cancelEar);
+        _quietly(_cancelEar);
       _out.cancel();
       _replyBusy = false;
       _speechEpoch++;
@@ -1031,6 +1070,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         hints: voiceHotwords(),
         log: VoiceDiagnostics.log,
         live: voiceLiveWords(),
+        onDemand:_adaptive,
         keepClip: GeminiSpeechToText.rememberClip,
       );
       final engine = CaptureVoiceEngine(controller);
@@ -1050,7 +1090,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
           });
         }
       }));
-      _engineSubs.add(controller.activity.listen((_) => _voiceActivity()));
+      _engineSubs.add(controller.activity.listen((_) => _onset()));
       _engineSubs.add(controller.missed.listen((_) => _onMissed()));
     }
     // The Tamil speaking voice is separate: failing to find one leaves
@@ -1094,9 +1134,12 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _consumed = '';
     _quickChecked = '';
     if (_v2) primeWebVoice(companionFlag('silentReplies',true),false);
+    if (_quotaBlocked) {setState(()=>_captureNeed='capture-quota');return;}
     controller.startFromTap();
+    if (_adaptive) configureCapture(controller.live?.enabled==true);
     VoiceDiagnostics.log('capture_tap', {'need': need});
     setState(() {
+      _resting = false;
       _captureNeed = null;
       _captureCall = false;
       _micError = null;
@@ -1129,7 +1172,6 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   void _onCaptureStopped(String need, {bool call = false}) {
     _running = false;
     _restart?.cancel();
-    _settle?.cancel();
     _sleep?.cancel();
     _out.cancel();
     _replyBusy = false;
@@ -1143,6 +1185,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _keepAwake(false);
     if (!mounted) return;
     setState(() {
+      _resting=false;
       _captureNeed = need;
       _captureCall = call;
       _listeningNow = false;
@@ -1400,13 +1443,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         }
         _hear.forward(from: 0);
       }
-      setState(() => _partial = words);
-      _pendingAlternatives = alternatives;
-      _settle?.cancel();
-      _settle = Timer(
-        const Duration(milliseconds: 1250),
-        () => _sentence(_pendingAlternatives),
-      );
+      setState(() { _partial=words; _showWords(words); });
       return;
     }
     _sentence(alternatives);
@@ -1428,7 +1465,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       }
     }
     if (words.length > _partial.length) _hear.forward(from: 0);
-    setState(() => _partial = words);
+    setState(() { _partial=words; _showWords(words); });
     // A full entry in the words so far (a sure cow and one amount): end
     // the sentence after a shorter pause. Anything else keeps the normal
     // pause, so people who stop to think are not cut off.
@@ -1453,12 +1490,11 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   /// One finished sentence: act on it once, then listen afresh.
   void _sentence(List<String> alternatives) {
-    _settle?.cancel();
     if (!mounted || !_foreground || !_running || _report || _speaking || alternatives.isEmpty) return;
     final words = alternatives.first.trim();
     if (words.isEmpty || words == _consumed) return;
     _consumed = words;
-    setState(() => _partial = '');
+    setState(() { _partial=''; _showWords(words,done:true); });
     final now = DateTime.now();
     if (words == _lastFinal &&
         now.difference(_lastFinalAt) < const Duration(seconds: 2)) {
@@ -1572,7 +1608,6 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     final epoch = _speechEpoch;
     bool current() => mounted && _speechEpoch == epoch && _running && !_report;
     _restart?.cancel();
-    _settle?.cancel();
     setState(() {
       _speaking = true;
       _partial = '';
@@ -1653,7 +1688,11 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         _armSleep();
         return;
       }
-      _goToSleep();
+      if (_soft && _capture!=null) {
+        if(!_softPause()) _armSleep(const Duration(seconds:2));
+      } else {
+        _goToSleep();
+      }
     });
   }
 
@@ -1709,7 +1748,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     if (_capture == null || !_running) return;
     _offTopic++;
     VoiceDiagnostics.log('off_topic', {'count': _offTopic});
-    if (_offTopic >= _offTopicLimit) _pauseCapture('paused-offtopic');
+    if (_offTopic >= _offTopicLimit && !_softPause()) _pauseCapture('paused-offtopic');
   }
 
   /// Stops the microphone so no more sentences go to Gemini; one tap on
@@ -2885,6 +2924,9 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       }
       return;
     }
+    if (_resting) {
+      captureSoftSleep(false);_resting=false;_wake(silent:true);return;
+    }
     if (_v2 && _replyBusy) {
       _speechEpoch++;
       _speech=Future.value();
@@ -3227,6 +3269,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   // --- live view -----------------------------------------------------------------
 
   String get _statusText {
+    if (_resting) return 'மைக் தயார்';
     if (_micError != null) return _micError!;
     final capture = _capture?.controller;
     if (capture != null) {
@@ -3294,7 +3337,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
           level: _level,
           onTap: _tapOrb,
         ),
-        _ListeningBars(
+        if (_captureNeed==null && _micProblem==null)
+          LiveTranscriptView(words:_caption,finalWords:_captionFinal,mode:_mode),
+        if (_captureNeed!=null || _micProblem!=null)
+          _ListeningBars(
           breath: _breath,
           hearing: _hear,
           active:
@@ -3352,28 +3398,6 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
               ),
             ),
           ),
-        SizedBox(
-          height: Space.s32 + Space.s8,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(
-              Space.s24,
-              Space.s8,
-              Space.s24,
-              0,
-            ),
-            child: Text(
-              _partial,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 15,
-                fontStyle: FontStyle.italic,
-                color: Ink.muted,
-              ),
-            ),
-          ),
-        ),
         if (_phase == _VoicePhase.askCow ||
             _phase == _VoicePhase.askLitres ||
             _phase == _VoicePhase.confirmAdd)
@@ -4831,7 +4855,7 @@ class _CaptureCard extends StatelessWidget {
     ),
     'capture-quota' => (
       bi('Voice limit reached for today', 'இன்றைய குரல் வரம்பு முடிந்தது'),
-      bi('The free voice service is used up for now. Please use Manual Entry.', 'இலவசக் குரல் சேவை இப்போதைக்கு முடிந்தது. கையால் பதிவு செய்யுங்கள்.'),
+      bi('The free voice service is used up for now. Please use Manual Entry.', 'இன்றைய இலவச AI அளவு முடிந்தது. கையால பதிவு பண்ணலாம்.'),
       null,
       CupertinoIcons.hourglass,
     ),

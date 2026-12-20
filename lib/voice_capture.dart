@@ -336,6 +336,7 @@ class VoiceCaptureController {
     this.log,
     this.live,
     this.keepClip,
+    this.onDemand = false,
     this.startTimeout = const Duration(seconds: 45),
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now {
@@ -352,6 +353,8 @@ class VoiceCaptureController {
 
   /// Live words while speaking (null or disabled: sentence by sentence).
   LiveWords? live;
+  final bool onDemand;
+  int _ticketEpoch = 0, _lastResolved = 0;
 
   /// Receives each live sentence's final words with its audio (memory only),
   /// so a confirmed entry can become a VIMO AI training sample.
@@ -479,12 +482,13 @@ class VoiceCaptureController {
     _missedInRow = 0;
     _liveClips.clear();
     _liveReopens = 0;
+    _lastResolved=0;
     _liveState = 'off';
     _tapAt = _clock();
     _set(CapturePhase.connecting);
     // Synchronous: the platform opens the microphone inside this gesture.
     final started = backend.start(generation);
-    final wantLive = _liveEnabled();
+    final wantLive = !onDemand && _liveEnabled();
     if (wantLive) {
       _liveState = 'pending';
       backend.expectLive(generation);
@@ -504,17 +508,25 @@ class VoiceCaptureController {
   }
 
   Future<void> _openLive(int generation) async {
+    final epoch=++_ticketEpoch;
     final source = live;
     if (source == null) return;
     final asked = _clock();
     try {
       final ticket = await source.ticket(hints: hints);
-      if (_disposed || generation != _generation) return;
+      if (_disposed || generation != _generation || epoch!=_ticketEpoch) return;
       _log('live_ticket', {'ms': _clock().difference(asked).inMilliseconds});
       backend.connectLive(generation, ticket);
     } catch (error) {
       if (_disposed || generation != _generation) return;
+      if (epoch!=_ticketEpoch) return;
       final code = error is LiveUnavailable ? error.code : 'error';
+      if (onDemand && code=='quota') {
+        backend.stop(generation,'quota');
+        _generation++;
+        _set(CapturePhase.error,error:CaptureError.quota);
+        return;
+      }
       _log('live_unavailable', {'error': code});
       _liveState = 'off';
       // Sentences already waiting go to the sentence path; nothing was sent.
@@ -610,13 +622,24 @@ class VoiceCaptureController {
   void _onLive(CaptureLiveEvent event) {
     if (!isCurrent(event.generation)) return;
     switch (event.kind) {
+      case 'ticket':
+        if (!onDemand) return;
+        if (!_liveEnabled()) {
+          backend.cancelLive(event.generation,'disabled');
+        } else {
+          unawaited(_openLive(event.generation));
+        }
       case 'state':
         _liveState = event.state ?? _liveState;
         _log('live_state', {
           'state': _liveState,
           if (event.reason != null) 'reason': event.reason,
         });
-        if (_liveState == 'closed' &&
+        if (onDemand) {
+          if (_liveState=='closed' || _liveState=='failed') _ticketEpoch++;
+          _phases.add(_phase);
+        }
+        if (!onDemand && _liveState == 'closed' &&
             _liveReopens < liveReopenLimit &&
             _liveEnabled()) {
           // The link closed between sentences (time limit or idle): a new
@@ -631,6 +654,8 @@ class VoiceCaptureController {
           if (text.isNotEmpty) _partials.add(text);
         }
       case 'final':
+        if (onDemand && (event.utterance <= _lastResolved || !_liveClips.containsKey(event.utterance))) return;
+        _lastResolved=event.utterance;
         final clip = _liveClips.remove(event.utterance);
         final text = event.text.replaceAll(RegExp(r'\s+'), ' ').trim();
         _log('asr_done', {
@@ -711,11 +736,13 @@ class VoiceCaptureController {
     _set(CapturePhase.processing);
     final started = _clock();
     try {
-      final text = await speechToText.transcribe(
-        speech.wav,
-        locale: locale,
-        hints: hints,
-      );
+      String? text;
+      for (final chunk in splitMilkWav(speech.wav)) {
+        if (!isCurrent(generation)) return;
+        final words=await speechToText.transcribe(chunk,locale:locale,hints:hints);
+        if (words==null || words.trim().isEmpty) {text=null; break;}
+        text=joinMilkWords(text ?? '',words);
+      }
       // A late answer for an older session never reaches the dialogue.
       if (!isCurrent(generation)) {
         _log('asr_late_dropped', const {});
@@ -937,4 +964,48 @@ class FakeCaptureBackend implements CaptureBackend {
       ),
     ),
   );
+}
+
+// Canonical PCM16 mono WAV from vimo_mic.js. Keep the original bytes for
+// ordinary sentences. Longer utterances enter the parser only after all
+// parts have returned successfully.
+Iterable<Uint8List> splitMilkWav(Uint8List wav) sync* {
+  const rate=16000, limit=14*rate;
+  if(wav.length<=44+limit*2){yield wav;return;}
+  final data=ByteData.sublistView(wav);
+  final n=(wav.length-44)~/2;
+  int from=0;
+  while(from<n){
+    int end=n;
+    if(n-from>limit){
+      var best=double.infinity;
+      for(int i=from+11*rate;i+3200<=from+limit;i+=800){
+        double score=0;
+        for(int j=i;j<i+3200;j++){
+          final x=data.getInt16(44+j*2,Endian.little);
+          score+=x*x;
+        }
+        if(score<best){best=score;end=i+1600;}
+      }
+    }
+    final chunk=Uint8List(44+2*(end-from))..setRange(0,44,wav);
+    chunk.setRange(44,chunk.length,wav,44+2*from);
+    ByteData.sublistView(chunk)
+      ..setUint32(4,chunk.length-8,Endian.little)
+      ..setUint32(40,chunk.length-44,Endian.little);
+    yield chunk;
+    if(end==n)break;
+    from=end-4000;
+  }
+}
+
+String joinMilkWords(String first,String second) {
+  if(first.isEmpty)return second.trim();
+  final a=first.trim().split(RegExp(r'\s+')), b=second.trim().split(RegExp(r'\s+'));
+  for(var i=4;i>0;i--){
+    if(i<=a.length && i<=b.length && a.skip(a.length-i).join(' ')==b.take(i).join(' ')){
+      return [...a,...b.skip(i)].join(' ');
+    }
+  }
+  return [...a,...b].join(' ');
 }

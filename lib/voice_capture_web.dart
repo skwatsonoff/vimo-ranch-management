@@ -247,3 +247,8 @@ Future<String> webReply(String text, String language, String voice,
       Uint8List.fromList(bytes).toJS, ((JSNumber ms) => started(ms.toDartInt)).toJS, preview).toDart;
   return result.toDart;
 }
+
+@JS('vimoMic.configureCapture')
+external void configureCapture(bool live);
+@JS('vimoMic.softSleep')
+external bool captureSoftSleep(bool enable);

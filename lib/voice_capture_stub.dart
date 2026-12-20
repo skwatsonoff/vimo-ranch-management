@@ -12,3 +12,6 @@ void cancelWebVoice() {}
 void closePreview() {}
 Future<String> webReply(String text, String language, String voice,
     List<int> bytes, void Function(int) started, bool preview) async => 'failed';
+
+void configureCapture(bool live) {}
+bool captureSoftSleep(bool enable) => false;

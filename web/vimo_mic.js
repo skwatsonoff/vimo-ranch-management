@@ -73,6 +73,20 @@
   let lastMeter = -100;
   let healthTimer = null;
   let gated = false;
+  let adaptive=false, demand=false, asleep=false, lastSpoke=0, wakeFrames=[], warmMs=0;
+  function closeIdle() {
+    if (!live || inSpeech || live.utts.length) return;
+    closeLive('quiet');
+    emit({type:'live',gen,kind:'state',state:'closed'});
+  }
+  function configureCapture(onDemand) { adaptive=true; demand=onDemand; }
+  function softSleep(enable) {
+    if (enable && (inSpeech || (live && live.utts.length))) return false;
+    asleep=enable; wakeFrames=[]; warmMs=0;
+    if (enable) {closeIdle();resetSpeech();}
+    return true;
+  }
+
   const detach = [];      // listeners to remove on release
   let screenLock = null;  // keeps the screen on while VIMO AI listens
   let screenWanted = false;
@@ -151,6 +165,7 @@
   // Releases every audio resource. Safe to call many times.
   function release() {
     stopClip();
+    adaptive=demand=asleep=false; wakeFrames=[];warmMs=0;
     clearInterval(healthTimer);
     healthTimer = null;
     lastMeter = -100;
@@ -246,6 +261,23 @@
       emit({ type: 'level', gen, level: Math.min(10, level * 120) });
     }
     const loud = level > Math.max(floor * 2.6, 0.011);
+    if (adaptive && !inSpeech && live && lastFrame-lastSpoke>=20000) closeIdle();
+    if (asleep) {
+      if (!loud) {
+        warmMs=0; wakeFrames=[]; preroll.push(f);
+        if (preroll.length>PREROLL_FRAMES) preroll.shift();
+        return;
+      }
+      wakeFrames.push(f);warmMs+=ms;
+      if (warmMs<500) return;
+      asleep=false;
+      inSpeech=true; speech=preroll.concat(wakeFrames);preroll=[];wakeFrames=[];
+      speechMs=warmMs;quietMs=0;warmMs=0;
+      utt=beginUtterance();
+      for (const p of speech) liveAudio(utt,p);
+      emit({type:'speech',gen,on:true,utt:utt.id});
+      return;
+    }
     if (!inSpeech) {
       floor = floor * 0.95 + Math.min(level, 0.05) * 0.05;
       preroll.push(f);
@@ -268,10 +300,11 @@
     liveAudio(utt, f);
     speechMs += ms;
     quietMs = loud ? 0 : quietMs + ms;
-    if (quietMs > endSilenceMs || speechMs > MAX_SPEECH_MS) finish(myGen);
+    if (quietMs > endSilenceMs || speechMs > (adaptive ? 30000 : MAX_SPEECH_MS)) finish(myGen);
   }
 
   function finish(myGen) {
+    lastSpoke=now();
     const parts = speech;
     const spoken = speechMs - quietMs;
     const u = utt;
@@ -314,6 +347,11 @@
   }
 
   function beginUtterance() {
+    lastSpoke=now();
+    if (demand && !liveRoutable()) {
+      expectLive(gen);
+      emit({type:'live',gen,kind:'ticket'});
+    }
     const u = { id: ++uttSeq, route: liveRoutable() ? 'live' : 'batch', chunks: 0, sentChunks: 0,
       finals: [], interim: '', ended: false, silent: false, lost: false, resolved: false,
       startAt: now(), endAt: 0, firstPartialAt: 0, timer: null, interimGrowth: 0, interimReplace: 0 };
@@ -442,7 +480,8 @@
       live.partialTimer = null;
       const u = headUtterance();
       if (!u || u.resolved || u.silent) return;
-      const text = (u.finals.join(' ') + ' ' + u.interim).replace(/\s+/g, ' ').trim();
+      const prefix = u.finals.join(' ');
+      const text = ((u.interim.startsWith(prefix) ? '' : prefix) + ' ' + u.interim).replace(/\s+/g, ' ').trim();
       if (!text || text === u.shown) return;
       u.shown = text;
       emit({ type: 'live', gen: live.gen, kind: 'partial', utt: u.id, text });
@@ -490,7 +529,11 @@
     }
     if (typeof final === 'string' && final.length <= 600) {
       const clean = final.replace(/\s+/g, ' ').trim();
-      if (clean && clean !== u.finals[u.finals.length - 1]) u.finals.push(clean);
+      if (clean && clean !== u.finals[u.finals.length - 1]) {
+        const previous=u.finals.join(' ');
+        if (previous && clean.startsWith(previous+' ')) u.finals=[clean];
+        else u.finals.push(clean);
+      }
       u.interim = '';
       if (!u.firstPartialAt && clean) u.firstPartialAt = now();
       if (u.ended && live.state === 'open') {
@@ -727,7 +770,12 @@
     });
     listen(window, 'pagehide', () => interrupt('pagehide', myGen));
     listen(document, 'freeze', () => interrupt('freeze', myGen));
-    if (navigator.mediaDevices) listen(navigator.mediaDevices, 'devicechange', () => interrupt('route-change', myGen));
+    if (navigator.mediaDevices) listen(navigator.mediaDevices, 'devicechange', () => {
+      if (adaptive && track && track.readyState==='live' && !track.muted && now()-lastFrame<1500) {
+        emit({type:'diag',gen,step:'route-retained'});return;
+      }
+      interrupt('route-change',myGen);
+    });
   }
 
   function errorCode(e) {
@@ -774,6 +822,7 @@
     holdScreen();
     setPhase('starting');
 
+    permissionState().then(state=>{if(myGen===gen) emit({type:'diag',gen,step:'permission',state});});
     const constraints = { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
     let request;
     try { request = navigator.mediaDevices.getUserMedia(constraints); } catch (e) { request = Promise.reject(e); }
@@ -937,7 +986,7 @@
   }
 
   window.vimoMic = {
-    primeVoice, playClip: playReply, stopClip, closePreview,
+    configureCapture, softSleep, primeVoice, playClip: playReply, stopClip, closePreview,
     capabilities() { return JSON.stringify(capabilities()); },
     phase() { return phase; },
     generation() { return gen; },

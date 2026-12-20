@@ -105,6 +105,7 @@ part 'shop_social.dart';
 part 'vendor_walkin_fridge.dart';
 part 'voice_milk.dart';
 part 'voice_out.dart';
+part 'live_transcript.dart';
 part 'milk_entry.dart';
 part 'voice_learning.dart';
 part 'voice_bridge.dart';
@@ -5250,6 +5251,7 @@ class CloudSyncService {
     'appearance',
     'performanceMode',
     'lowEndDevice',
+    'vimoLiveTicketBudget',
     'ranchId',
     'pendingRanchId',
     'firebaseUid',

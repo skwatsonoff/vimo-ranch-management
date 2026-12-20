@@ -359,10 +359,12 @@ class GeminiSpeechToText implements SpeechToTextService {
 }
 
 /// This phone's choice: show live words while speaking (VIMO Voice 2.0).
-/// Off by default; turning it off is the immediate rollback.
+/// Explicit device choices win over the consent-dependent default.
 const voiceLiveWordsSetting = 'voiceLiveWords';
 
-bool voiceLiveWordsChosen() => settingValue(voiceLiveWordsSetting, false) == true;
+bool voiceLiveWordsChosen() => settingValue(voiceLiveWordsSetting,
+    companionFlag('liveDefaultOn',true) && VoiceDriveState.liveSwitch &&
+    VoiceDriveState.geminiVoiceOptIn && VoiceDriveState.geminiSwitch) == true;
 
 /// Live words through the owner's bridge: a one-use, short-lived token for
 /// Google's streaming speech-to-text (Free Tier). Used only when this phone
@@ -398,6 +400,14 @@ class BridgeLiveWords implements LiveWords {
             : (String op, Map<String, Object?> fields) =>
                 bridge.call(op, fields, const Duration(seconds: 10)));
     if (call == null) throw const LiveUnavailable('setup');
+    if (_call==null && Hive.isBoxOpen('settings')) {
+      final box=Hive.box('settings');
+      const key='vimoLiveTicketBudget';
+      final row=box.get(key);
+      final used=row is Map && row['day']==_voiceDay ? toInt(row['used']) : 0;
+      if (used >= 80) throw const LiveUnavailable('quota');
+      await box.put(key,{'day':_voiceDay,'used':used+1});
+    }
     final names = [
       for (final h in hints.take(40))
         if (h.trim().isNotEmpty && h.trim().length <= 40) h.trim(),

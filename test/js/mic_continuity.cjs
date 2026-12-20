@@ -28,7 +28,7 @@ mediaDevices.getUserMedia = async () => {
   inputs.push(track);
   return {getAudioTracks:()=>[track],getTracks:()=>[track]};
 };
-vm.runInNewContext(code,{window,document,navigator:{mediaDevices},performance:{now:()=>time},
+vm.runInNewContext(code,{window,document,btoa,navigator:{mediaDevices},performance:{now:()=>time},
   setTimeout,clearTimeout,setInterval:f=>poll=f,clearInterval:()=>poll=null});
 const mic = window.vimoMic;
 const send = (n,volume=0) => {
@@ -74,4 +74,22 @@ async function open(gen){
   await open(3);mic.stop(3);
   assert.equal(poll,null);assert.equal(inputs[2].readyState,'ended');
   console.log('PASS manual stop releases mic and timers');
+  await open(4);mic.configureCapture(true);
+  const count=segments.length, before=reads;
+  for(let n=0;n<30;n++){
+    assert.equal(mic.softSleep(true),true);
+    time+=60000; send(8);
+    mediaDevices.dispatchEvent(new Event('devicechange'));
+    assert.equal(mic.phase(),'ready');
+    const tickets=()=>log.filter(e=>e.kind==='ticket').length;
+    send(15,.18); assert.equal(tickets(),n);
+    send(15,.18); assert.equal(tickets(),n+1);
+    // No socket available. The entire wake phrase must go to batch once.
+    mic.cancelLive(4,'test');
+    send(62);assert.equal(segments.length,count+n+1);
+    assert.ok(segments.at(-1)[1]>45000);
+  }
+  assert.equal(reads,before);mic.stop(4,'hard-idle');
+  assert.ok(Object.values(JSON.parse(mic.held())).every(v=>!v));
+  console.log('PASS 30 simulated soft-idle wakes, route changes, preroll and hard release');
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -89,8 +89,14 @@ flutter:
     - assets/l10n/
     - assets/sounds/
     - assets/voice/
+    - assets/fonts/NotoSansTamil-OFL.txt
 
   fonts:
+    - family: NotoSansTamil
+      fonts:
+        - asset: assets/fonts/NotoSansTamil-Regular.ttf
+        - asset: assets/fonts/NotoSansTamil-Bold.ttf
+          weight: 700
     - family: Parisienne
       fonts:
         - asset: assets/fonts/Parisienne-Regular.ttf
