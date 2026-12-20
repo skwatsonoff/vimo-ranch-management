@@ -4,6 +4,16 @@ Updated: 2026-09-26. App release: **1.3.0+5**, commit `9f93ea5`, deployed (see s
 
 This is the primary continuation document for Claude, ChatGPT and Codex. It records the user's app requirements across accessible Codex and ChatGPT conversations, the work delivered, implementation locations, unresolved limits and original user inputs. Read the current decisions before the historical input appendix.
 
+## Voice and motion update · 20 December 2026
+
+The owner selected the ponytail girl and calf. The December 21 update replaces the stationary cuddle with an articulated, standing pair. Voice Milk plays a 9.6-second 120 fps source on web with a smaller animated WebP fallback. Mouth and ear loops are stylized. The replay button adds music while the microphone is off. Respect Reduce Motion and check actual frame delivery on hardware. A two-note local bell confirms a draft entry. It does not mean that the milk report has been saved. The language sheet prefers a Tamil female system voice when present and allows a device/account-specific override. No new speech provider, training consent or payment was added.
+
+The web microphone maps route-local sessions to monotonic page IDs, renews the existing idle window at speech onset, and tries one audio graph repair on the current stream if buffers stall. A true interruption needs a tap. Hidden pages, manual stops, report view and permission refusal do not auto-open capture. Native mic and speech status are checked separately. Speech-service limits and browser permission policy still apply.
+
+Validation on the development branch: run `node test/js/mic_continuity.cjs`, the existing browser and Flutter checks, then profile a release on a real phone. The deterministic test completed 60 utterances plus 60 gated replies in 236 simulated seconds on a single media request. Test a cold open with delayed consent, returning to the screen twice, Tamil near the idle deadline, a phone call, resume, loss of network, saving a report and switching accounts. Measure frame intervals in both an installed iPhone PWA and on a low-end Android. Display cadence is controlled by the platform. No device FPS measurement or production release is asserted here.
+
+Marketplace work remains a proposal only. No changes to product documents, delivery methods, visibility, Firestore rules or payments in this update.
+
 ## 1. Resume here
 
 | Item | Current value |

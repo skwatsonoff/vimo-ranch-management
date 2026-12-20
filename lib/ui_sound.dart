@@ -10,6 +10,7 @@ enum UiSoundKind {
   toggleOn('toggle_on.wav', .6),
   toggleOff('toggle_off.wav', .6),
   success('success.wav', .7),
+  calfBell('calf_bell.wav', .54),
   error('error.wav', .7),
   whoosh('whoosh.wav', .45),
   notification('notification.wav', .7);

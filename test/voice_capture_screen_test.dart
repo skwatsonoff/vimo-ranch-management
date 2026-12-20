@@ -239,6 +239,39 @@ void main() {
         await close(tester);
       };
 
+  scenarios['the iOS permission sheet does not cancel a pending start'] =
+      (tester) async {
+        await open(tester);
+        await tapAction(tester);
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        mic.ready();
+        await settle(tester);
+        expect(spoken.last, startsWith('கேட்கிறேன்.'));
+        expect(mic.calls.where((c) => c.startsWith('start:')).length, 1);
+        await close(tester);
+      };
+
+  scenarios['speech that starts near the idle deadline keeps the same mic'] =
+      (tester) async {
+        await open(tester);
+        await tapAction(tester);
+        await tester.pump();
+        mic.ready();
+        await settle(tester);
+        await tester.pump(const Duration(seconds: 37));
+        mic.emit(const CapturePhaseEvent(1, 'speech-start'));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 5));
+        expect(mic.openGeneration, 1);
+        await hear(tester, 'லட்சுமி');
+        expect(spoken.last, contains('எத்தனை லிட்டர்'));
+        expect(mic.calls.where((c) => c.startsWith('start:')).length, 1);
+        await close(tester);
+      };
+
   scenarios['no milk entry for a while: VIMO AI rests and stops the microphone'] =
       (tester) async {
         await open(tester);
@@ -425,6 +458,18 @@ void main() {
         expect(asr.calls, isEmpty);
         await close(tester);
       };
+
+  test('Tamil voice respects locale, quality, gender and explicit choice', () {
+    const voices = [
+      {'name': 'English', 'locale': 'en-IN', 'gender': 'female'},
+      {'name': 'A', 'locale': 'ta-IN', 'gender': 'male'},
+      {'name': 'B', 'locale': 'ta_IN', 'gender': 'female', 'quality': 'enhanced'},
+      {'name': 'C', 'locale': 'ta-IN', 'gender': 'female'},
+    ];
+    expect(preferredTamilVoice(voices, '')?['name'], 'B');
+    expect(preferredTamilVoice(voices, 'C')?['name'], 'C');
+    expect(preferredTamilVoice([voices.first], ''), isNull);
+  });
 
   testWidgets('capture path on the real voice screen', (tester) async {
     for (final entry in scenarios.entries) {

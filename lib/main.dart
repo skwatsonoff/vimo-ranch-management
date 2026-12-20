@@ -47,6 +47,7 @@ import 'package:latlong2/latlong.dart' as ll;
 import 'package:geolocator/geolocator.dart' as geo;
 import 'firebase_options.dart';
 import 'web_runtime.dart';
+import 'dance_native.dart' if (dart.library.js_interop) 'dance_web.dart';
 import 'sync_support.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter_tts/flutter_tts.dart';
@@ -1962,7 +1963,8 @@ class _PressableState extends State<Pressable>
         child: AnimatedOpacity(
           // The dim is the instant cue; it never waits for the spring.
           opacity: _down ? .72 : 1,
-          duration: _down ? Duration.zero : Motion.short,
+          duration: _down || MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero : DevicePerformance.fast ? Motion.quick : Motion.short,
           child: AnimatedBuilder(
             animation: _press,
             builder: (context, child) => Transform.scale(
@@ -2060,6 +2062,10 @@ class LiquidRoute<T> extends PageRoute<T>
   String? get title => null;
 
   @override
+  Duration get transitionDuration =>
+      DevicePerformance.fast ? Motion.quick : super.transitionDuration;
+
+  @override
   bool get maintainState => true;
 
   @override
@@ -2075,7 +2081,8 @@ class LiquidRoute<T> extends PageRoute<T>
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    if (MediaQuery.disableAnimationsOf(context)) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    if (DevicePerformance.fast) {
       return FadeTransition(opacity: animation, child: child);
     }
     return super.buildTransitions(
@@ -7991,7 +7998,7 @@ class _VimoAppState extends State<VimoApp> with WidgetsBindingObserver {
       if (_applyTransparency()) _rebuildAll();
     });
     _performance.addListener(_applyPerformance);
-    DevicePerformance.measure(_applyPerformance);
+    DevicePerformance.measure();
     // Messages are read when widgets build, so a new language redraws every
     // element once, as switching Light / Dark does.
     _language.addListener(_rebuildAll);
@@ -8001,6 +8008,7 @@ class _VimoAppState extends State<VimoApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     _appearance.removeListener(_applyAppearance);
+    DevicePerformance.stopMeasuring();
     _performance.removeListener(_applyPerformance);
     _language.removeListener(_rebuildAll);
     WidgetsBinding.instance.removeObserver(this);
@@ -8057,16 +8065,9 @@ class _VimoAppState extends State<VimoApp> with WidgetsBindingObserver {
             ),
             child: ColoredBox(
               color: Ink.canvasTop,
-              // The fast style turns motion off everywhere, exactly as the
-              // phone's own Reduce Motion setting does.
-              child: DevicePerformance.fast
-                  ? MediaQuery(
-                      data: MediaQuery.of(
-                        context,
-                      ).copyWith(disableAnimations: true),
-                      child: child ?? const SizedBox.shrink(),
-                    )
-                  : child ?? const SizedBox.shrink(),
+              // Keep the user's accessibility setting distinct from the
+              // lightweight rendering path: simple fades still work there.
+              child: child ?? const SizedBox.shrink(),
             ),
           ),
         ),
