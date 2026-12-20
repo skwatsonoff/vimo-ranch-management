@@ -15,3 +15,7 @@ Future<String> webReply(String text, String language, String voice,
 
 void configureCapture(bool live) {}
 bool captureSoftSleep(bool enable) => false;
+
+bool micOwnsAudio()=>false;
+void webFeedback(int pattern){}
+void playCaptureCue(List<int> bytes,double volume){}

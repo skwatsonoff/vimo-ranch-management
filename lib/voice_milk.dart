@@ -478,6 +478,15 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       (kDebugMode || (canManageRanch && companionFlag('mascotLab')));
   RenderTier get _tier => DevicePerformance.fast ? RenderTier.low :
       MediaQuery.devicePixelRatioOf(context)>=2.5 ? RenderTier.high : RenderTier.mid;
+  void _feedback(int pattern) {
+    if (kIsWeb) {
+      webFeedback(pattern);
+    } else if (pattern==0) {
+      HapticFeedback.lightImpact();
+    } else {
+      HapticFeedback.mediumImpact();
+    }
+  }
   void _signal(VoiceEventKind event){
     if(!_living || !mounted)return;
     _events.value=null;
@@ -1172,6 +1181,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _quickChecked = '';
     if (_v2) primeWebVoice(companionFlag('silentReplies',true),false);
     if (_quotaBlocked) {setState(()=>_captureNeed='capture-quota');return;}
+    if(_v2)_feedback(0);
     controller.startFromTap();
     if (_adaptive) configureCapture(controller.live?.enabled==true);
     VoiceDiagnostics.log('capture_tap', {'need': need});
@@ -1190,6 +1200,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         unawaited(sub.cancel());
         if (!mounted) return;
         setState(() => _listeningNow = true);
+        if (_v2) UiSound.play(UiSoundKind.ready);
         // The tap is the wake word: no "Hey Vimo" needed (and no Gemini
         // calls just to listen for it).
         _wake(silent: true);
@@ -1614,6 +1625,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         ok=await _out.say(say.tanglish,(start)=>_out.system(_tts,say.tanglish,'en-IN',null,start),stop);
       }
       if (!ok && active() && !_noVoice) {
+        if(line.endsWith('?')) UiSound.play(UiSoundKind.ask);
         _noVoice=true;
         _line(_LineKind.note,'குரல் கிடைக்கவில்லை — எழுத்தில் காட்டுகிறேன்');
       }
@@ -2669,6 +2681,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       if (!_living) _celebrate.forward(from: 0);
     }
     _signal(VoiceEventKind.entryDrafted);
+    if(_v2 && kIsWeb)_feedback(0);
     UiSound.play(DevicePerformance.fast ? UiSoundKind.success : UiSoundKind.calfBell);
     _line(_LineKind.entry, '', entryId: entry.id);
     VoiceDiagnostics.log('entry_added', {
@@ -2716,6 +2729,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     if (_entries.isEmpty) return;
     final removed = _entries.removeLast();
     _signal(VoiceEventKind.entryUndone);
+    if(_v2){UiSound.play(UiSoundKind.undo);_feedback(0);}
     VoiceDiagnostics.log('entry_removed', {
       'cow': removed.cow,
       'liters': removed.litres,
@@ -3132,6 +3146,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       // Only after the existing milk write succeeded: learn from it.
       _learnFromSaved(saved);
       if (!mounted) return;
+      if(_v2 && count>0){UiSound.play(UiSoundKind.saved);_feedback(1);}
       if(_living && count>0) {
         final overlay=Overlay.maybeOf(context,rootOverlay:true);
         final tier=_tier;
@@ -3158,6 +3173,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     } catch (_) {
       if (mounted) {
         setState(() { _saving=false; _saveFailed=true; });
+        if(_v2){UiSound.play(UiSoundKind.error);_feedback(2);}
         snack(
           context,
           bi(

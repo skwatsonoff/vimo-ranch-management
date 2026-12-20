@@ -11,6 +11,10 @@ enum UiSoundKind {
   toggleOff('toggle_off.wav', .6),
   success('success.wav', .7),
   calfBell('calf_bell.wav', .54),
+  ready('vimo_ready.wav', .5),
+  saved('vimo_saved.wav', .67),
+  undo('vimo_undo.wav', .55),
+  ask('vimo_ask.wav', .45),
   error('error.wav', .7),
   whoosh('whoosh.wav', .45),
   notification('notification.wav', .7);
@@ -88,6 +92,13 @@ class UiSound {
     }
   }
 
+  static Future<void> _playInCapture(UiSoundKind kind) async {
+    try {
+      final data=await rootBundle.load('assets/sounds/${kind.file}');
+      if(_holds.isEmpty && enabled) playCaptureCue(Uint8List.sublistView(data),kind.volume);
+    } catch (_) {}
+  }
+
   /// Plays [kind] if sounds are on and nothing is holding them back.
   static void play(UiSoundKind kind) {
     if (!enabled || _holds.isNotEmpty) return;
@@ -99,6 +110,10 @@ class UiSound {
     }
     _lastKind = kind;
     _lastPlayed = now;
+    if (kIsWeb && micOwnsAudio()) {
+      unawaited(_playInCapture(kind));
+      return;
+    }
     final pool = _pools[kind];
     if (pool == null) {
       unawaited(preload());

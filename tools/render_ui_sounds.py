@@ -120,7 +120,18 @@ def notification():
     return finish(x, -16)
 
 
+def companion_chord(notes, duration):
+    out = np.zeros(round(SR * duration))
+    for i, hz in enumerate(notes):
+        place(out, tone(hz, duration, duration * .23, BELL, attack=.006), i * .058)
+    return finish(out, -19)
+
+
 SOUNDS = {
+    'vimo_ready.wav': lambda: companion_chord([880, 1318.51], .12),
+    'vimo_saved.wav': lambda: companion_chord([659.25, 830.61, 987.77, 1318.51], .395),
+    'vimo_undo.wav': lambda: whoosh()[::-1],
+    'vimo_ask.wav': lambda: companion_chord([523.25, 659.25], .205),
     'tap.wav': tap,
     'toggle_on.wav': lambda: toggle(True),
     'toggle_off.wav': lambda: toggle(False),

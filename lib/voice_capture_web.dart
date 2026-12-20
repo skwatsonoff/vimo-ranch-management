@@ -254,3 +254,11 @@ Future<String> webReply(String text, String language, String voice,
 external void configureCapture(bool live);
 @JS('vimoMic.softSleep')
 external bool captureSoftSleep(bool enable);
+
+@JS('vimoMic.ownsAudio')
+external bool micOwnsAudio();
+@JS('vimoMic.feedback')
+external void webFeedback(int pattern);
+@JS('vimoMic.cue')
+external void _cue(JSUint8Array data,double volume);
+void playCaptureCue(Uint8List bytes,double volume)=>_cue(bytes.toJS,volume);

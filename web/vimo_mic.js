@@ -165,7 +165,7 @@
   // Releases every audio resource. Safe to call many times.
   function release() {
     stopClip();
-    adaptive=demand=asleep=false; wakeFrames=[];warmMs=0;
+    quietUntil=0;adaptive=demand=asleep=false; wakeFrames=[];warmMs=0;
     clearInterval(healthTimer);
     healthTimer = null;
     lastMeter = -100;
@@ -251,7 +251,7 @@
       monitorFrames(myGen);
       setPhase('ready', { sampleRate: context.sampleRate, worklet: !!(node && node.port) });
     }
-    if (phase !== 'ready' || gated) return;
+    if (phase !== 'ready' || gated || lastFrame<quietUntil) return;
     const f = resample(raw, context.sampleRate);
     const ms = (f.length / RATE) * 1000;
     const level = rms(f);
@@ -985,7 +985,29 @@
     auditionContext=null;
   }
 
+  let quietUntil=0;
+  function ownsAudio(){return !!(adaptive && stream && context);}
+  async function cue(bytes,volume) {
+    const ctx=context, id=gen;
+    if(!ownsAudio() || inSpeech || asleep || cancelReply)return;
+    try {
+      const audio=await ctx.decodeAudioData(bytes.slice().buffer);
+      if(ctx!==context || gen!==id || inSpeech || asleep || cancelReply || ctx.state!=='running') return;
+      const src=ctx.createBufferSource(),g=ctx.createGain();
+      src.buffer=audio;g.gain.value=volume;src.connect(g);g.connect(ctx.destination);
+      quietUntil=now()+audio.duration*1000+150;
+      resetSpeech();
+      src.onended=()=>{src.disconnect();g.disconnect();};
+      src.start();
+    }catch(_){}
+  }
+  function feedback(kind){
+    if(!/Android/i.test(navigator.userAgent||'')||!navigator.vibrate)return;
+    navigator.vibrate(kind===2?[20,40,20]:kind===1?20:10);
+  }
+
   window.vimoMic = {
+    ownsAudio, cue, feedback,
     configureCapture, softSleep, primeVoice, playClip: playReply, stopClip, closePreview,
     capabilities() { return JSON.stringify(capabilities()); },
     phase() { return phase; },

@@ -1,6 +1,7 @@
 import 'dart:ui' as ui;
 import 'package:flutter/widgets.dart';
 import 'motion_layers.dart';
+import 'mascot_fx.dart';
 import 'rig_evaluator.dart';
 import 'mascot_director.dart';
 
@@ -9,6 +10,7 @@ class RigPainter extends CustomPainter {
   final RigEvaluator evaluator;
   final MascotDirector director;
   final Paint ink=Paint();
+  final effects=MascotFx();
   final Paint texture;
   RigPainter(this.pose,this.evaluator,this.director,ui.Image image,Listenable repaint):
     texture=Paint()..shader=ui.ImageShader(image,TileMode.clamp,TileMode.clamp,
@@ -45,6 +47,7 @@ class RigPainter extends CustomPainter {
       }
       canvas.restore();
     }
+    effects.draw(canvas,pose,director,evaluator.model.tier);
     canvas.restore();
   }
   @override
