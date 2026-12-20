@@ -66,6 +66,34 @@ class VoiceMilkEntry {
   }
 }
 
+/// Choose from installed Tamil voices only. Web Speech often omits gender;
+/// never infer it from pitch. A user's explicit choice always wins.
+Map<String, String>? preferredTamilVoice(List<dynamic> voices, String choice) {
+  Map<String, String>? best;
+  var bestScore = -1000;
+  for (final v in voices.whereType<Map>()) {
+    final name = '${v['name'] ?? ''}'.trim();
+    final locale = '${v['locale'] ?? ''}';
+    final tag = locale.toLowerCase().replaceAll('_', '-');
+    if (name.isEmpty || (tag != 'ta' && !tag.startsWith('ta-'))) continue;
+    final gender = '${v['gender']}'.toLowerCase();
+    final label = '$name ${v['identifier']} ${v['quality']}'.toLowerCase();
+    final female = gender == 'female' ||
+        RegExp(r'\b(female|vani|pallavi|shruti|shruthi|shobana|வாணி)\b').hasMatch(label);
+    final score = (name == choice ? 500 : 0) +
+        (female ? 120 : gender == 'male' ? -120 : 0) +
+        (tag == 'ta-in' ? 45 : 0) +
+        (RegExp('premium|neural|natural').hasMatch(label) ? 30 :
+            label.contains('enhanced') ? 20 : 0) +
+        (v['network_required'] == true ? -20 : 0);
+    if (score > bestScore) {
+      bestScore = score;
+      best = {'name': name, 'locale': locale};
+    }
+  }
+  return best;
+}
+
 /// A recognition language VIMO can listen in.
 class VoiceLocale {
   final String id, label, short;
@@ -479,7 +507,12 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   /// error card then offers "Allow microphone" or "Open Settings".
   _MicProblem? _micProblem;
   String _partial = '';
-  double _level = 0;
+  final _level = ValueNotifier<double>(0);
+  int _speechEpoch = 0;
+  Map<String, String>? _tamilSpeaker;
+  List<String> _speakerNames = const [];
+  bool _foreground = true;
+  bool _connectingMic = false;
   String _lastFinal = '';
   DateTime _lastFinalAt = DateTime.fromMillisecondsSinceEpoch(0);
   int _errorStreak = 0;
@@ -526,7 +559,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     engine.statuses.listen(_onStatus),
     engine.errors.listen(_onError),
     engine.soundLevels.listen((level) {
-      if (mounted) setState(() => _level = level);
+      if (mounted && _foreground) _level.value = level;
     }),
   ]);
 
@@ -565,7 +598,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         _lines.add(_Line(_LineKind.entry, '', entryId: e.id));
       }
     }
-    if (!(WidgetsBinding
+    if (!DevicePerformance.fast && !(WidgetsBinding
         .instance
         .platformDispatcher
         .accessibilityFeatures
@@ -644,6 +677,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     if (engine != null) _quietly(engine.dispose);
     _quietly(_tts.stop);
     _keepAwake(false);
+    _speechEpoch++;
+    _level.dispose();
     _breath.dispose();
     _hear.dispose();
     _scroll.dispose();
@@ -655,7 +690,11 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    // A permission sheet produces inactive even while the page is visible.
+    // Background, pagehide and real audio interruptions still release input.
+    if (state == AppLifecycleState.inactive) return;
+    _foreground = state == AppLifecycleState.resumed;
+    if (_foreground) {
       // Capture never resumes by itself: the card asks for a tap.
       if (_capture != null) return;
       // The phone may have taken the permission back while VIMO was away
@@ -666,10 +705,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         unawaited(_settleOldDraft());
         return;
       }
-      if (_running || _micProblem != null) unawaited(_resumeMic());
+      if (!_connectingMic && (_running || _micProblem != null)) unawaited(_resumeMic());
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
-        state == AppLifecycleState.inactive) {
+        state == AppLifecycleState.detached) {
       // Never listen in the background or on the lock screen. The capture
       // path also stops itself on pagehide/visibility; this covers the
       // Flutter side and the other engines.
@@ -681,10 +720,11 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         }
         return;
       }
-      if (state != AppLifecycleState.inactive) {
-        _restart?.cancel();
-        _quietly(_cancelEar);
-      }
+      _restart?.cancel();
+      _sleep?.cancel();
+      _settle?.cancel();
+      _quietly(_cancelEar);
+      _quietly(_tts.stop);
     }
   }
 
@@ -813,7 +853,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   }
 
   Future<void> _resumeMic() async {
-    if (!await _checkMic()) return;
+    if (!await _checkMic(ask: false)) return;
     if (!mounted || _report) return;
     if (!_initialised) {
       await _start();
@@ -842,6 +882,16 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   // --- start, listen, speak ----------------------------------------------------
 
   Future<void> _start() async {
+    if (_connectingMic || !_foreground) return;
+    _connectingMic = true;
+    try {
+      await _startSession();
+    } finally {
+      _connectingMic = false;
+    }
+  }
+
+  Future<void> _startSession() async {
     if (!canRecordEntries) {
       setState(
         () => _micError = bi(
@@ -953,6 +1003,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
           });
         }
       }));
+      _engineSubs.add(controller.activity.listen((_) => _voiceActivity()));
       _engineSubs.add(controller.missed.listen((_) => _onMissed()));
     }
     // The Tamil speaking voice is separate: failing to find one leaves
@@ -987,10 +1038,13 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     final capture = _capture;
     if (capture == null) return;
     final controller = capture.controller;
+    if (!_foreground || controller.open || controller.phase == CapturePhase.connecting) return;
     controller.hints = voiceHotwords();
     controller.locale = _locale;
     final need = _captureNeed;
     _offTopic = 0;
+    _consumed = '';
+    _quickChecked = '';
     controller.startFromTap();
     VoiceDiagnostics.log('capture_tap', {'need': need});
     setState(() {
@@ -1011,7 +1065,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         // calls just to listen for it).
         _wake(silent: true);
         _say(const _Say(
-          'கேட்கிறேன். மாடும் லிட்டரும் சொல்லுங்க.',
+          'சரிங்க, மாடும் லிட்டரும் சொல்லுங்க.',
           'Ketkiren. Maadum litre-um sollunga.',
           'Listening. Say the cow and the litres.',
         ));
@@ -1029,8 +1083,12 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _settle?.cancel();
     _sleep?.cancel();
     _quietly(_tts.stop);
+    _speechEpoch++;
     _speech = Future.value();
     _geminiGeneration++;
+    _geminiBusy = false;
+    _consumed = '';
+    _finishAfterSpeech = false;
     _keepAwake(false);
     if (!mounted) return;
     setState(() {
@@ -1039,7 +1097,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       _listeningNow = false;
       _speaking = false;
       _partial = '';
-      _level = 0;
+      _level.value = 0;
     });
   }
 
@@ -1050,8 +1108,27 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       await _tts.setVolume(1.0);
       final available = await _tts.isLanguageAvailable('ta-IN');
       _tamilVoice = available == true || available == 1;
+      await _chooseSpeaker();
     } catch (_) {
       _tamilVoice = false;
+    }
+  }
+
+  Future<void> _chooseSpeaker() async {
+    try {
+      final voices = await _tts.getVoices.timeout(const Duration(milliseconds: 650));
+      if (!mounted || voices is! List) return;
+      _speakerNames = {
+        for (final v in voices.whereType<Map>())
+          if (preferredTamilVoice([v], '') != null) '${v['name']}',
+      }.toList();
+      final best = preferredTamilVoice(voices, settingText('vimoTamilSpeaker', ''));
+      if (best != null) {
+        _tamilSpeaker = best;
+        _tamilVoice = true;
+      }
+    } catch (_) {
+      // Safari may populate the list only after the first gesture.
     }
   }
 
@@ -1072,7 +1149,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   }
 
   Future<void> _listen() async {
-    if (!mounted || !_running || _report || _speaking || _starting || _geminiBusy) return;
+    if (!mounted || !_foreground || !_running || _report || _speaking || _starting || _geminiBusy) return;
     final engine = _engine;
     if (engine == null || _micError != null || engine.isListening) return;
     _starting = true;
@@ -1128,6 +1205,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     });
     if (!mounted) return;
     final listening = status == VoiceStatus.listening;
+    if (!_foreground) return;
     if (listening != _listeningNow) setState(() => _listeningNow = listening);
     if (!listening && !_speaking) {
       _scheduleListen(
@@ -1221,9 +1299,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   }
 
   void _onResult(VoiceHeard result) {
-    if (!mounted || _speaking) return;
+    if (!mounted || !_foreground || !_running || _speaking || _report) return;
     final words = result.text.trim();
     if (words.isEmpty || words == _consumed) return;
+    _voiceActivity();
     final alternatives = [words, ...result.alternatives];
     _lastConfidence = result.confidence;
     final capture = _capture;
@@ -1301,7 +1380,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   /// One finished sentence: act on it once, then listen afresh.
   void _sentence(List<String> alternatives) {
     _settle?.cancel();
-    if (!mounted || _speaking || alternatives.isEmpty) return;
+    if (!mounted || !_foreground || !_running || _report || _speaking || alternatives.isEmpty) return;
     final words = alternatives.first.trim();
     if (words.isEmpty || words == _consumed) return;
     _consumed = words;
@@ -1339,7 +1418,14 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     final language = _tamilReplies && _tamilVoice
         ? 'ta-IN'
         : (_locale.startsWith('hi') ? 'hi-IN' : 'en-IN');
-    _speech = _speech.then((_) => _speakNow(spoken, language));
+    final epoch = _speechEpoch;
+    _speech = _speech.then((_) async {
+      if (!mounted || epoch != _speechEpoch) return;
+      if (_tamilReplies && _tamilSpeaker == null) await _chooseSpeaker();
+      if (!mounted || epoch != _speechEpoch || !_foreground) return;
+      final tamil = _tamilReplies && _tamilVoice;
+      await _speakNow(tamil ? say.ta : spoken, tamil ? 'ta-IN' : language);
+    });
   }
 
   Future<void> _speakNow(String text, String language) async {
@@ -1353,6 +1439,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       }
       return;
     }
+    final epoch = _speechEpoch;
+    bool current() => mounted && _speechEpoch == epoch && _running && !_report;
     _restart?.cancel();
     _settle?.cancel();
     setState(() {
@@ -1360,21 +1448,28 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       _partial = '';
     });
     try {
-      await _cancelEar();
+      await _cancelEar().timeout(const Duration(seconds: 1));
     } catch (_) {}
+    if (!current()) return;
     try {
-      await _tts.setLanguage(language);
-      await _tts.setSpeechRate(kIsWeb ? 1.0 : 0.5);
+      const setup = Duration(milliseconds: 750);
+      await _tts.setLanguage(language).timeout(setup);
+      if (language == 'ta-IN' && _tamilSpeaker != null) {
+        try {
+          await _tts.setVoice(_tamilSpeaker!).timeout(setup);
+        } catch (_) {
+          _tamilSpeaker = null;
+        }
+      }
+      await _tts.setSpeechRate(kIsWeb ? .96 : .48).timeout(setup);
+      if (!current()) return;
+      if (!_foreground) throw StateError('Voice screen hidden');
       final limit = Duration(
-        milliseconds: (1200 + text.length * 90).clamp(1600, 9000),
+        milliseconds: (1600 + text.length * 95).clamp(2200, 12000),
       );
-      // Some voices never report the end: the length of the text bounds it.
-      final ended = Completer<void>();
-      final timer = Timer(limit, () {
-        if (!ended.isCompleted) ended.complete();
-      });
-      await Future.any([_tts.speak(text), ended.future]);
-      timer.cancel();
+      await _tts.speak(text).timeout(limit);
+    } on TimeoutException {
+      if (current()) _quietly(_tts.stop);
     } catch (error) {
       VoiceDiagnostics.log('tts_error', {
         'language': language,
@@ -1382,7 +1477,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       });
     }
     await Future.delayed(const Duration(milliseconds: 220));
-    if (!mounted) return;
+    if (!current()) return;
     setState(() => _speaking = false);
     if (_finishAfterSpeech) {
       _finishAfterSpeech = false;
@@ -1410,11 +1505,26 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   String _name(String cow) => _tamilReplies ? tamilCowName(cow) : cow;
 
+  // Raw meter changes include fans, wind and silence. Only real speech
+  // boundaries or words should renew the foreground listening window.
+  void _voiceActivity() {
+    if (_running && _foreground && !_report && !_speaking && !_geminiBusy &&
+        _phase != _VoicePhase.sleeping) {
+      _armSleep();
+    }
+  }
+
   void _armSleep([Duration after = const Duration(seconds: 14)]) {
     _sleep?.cancel();
     // iPhone voice: walking to the next cow takes time, so wait longer,
     // then stop listening instead of sending every nearby sound to Gemini.
-    _sleep = Timer(_capture != null ? after * 3 : after, _goToSleep);
+    _sleep = Timer(_capture != null ? after * 3 : after, () {
+      if (_thinking || _geminiBusy || _speaking) {
+        _armSleep();
+        return;
+      }
+      _goToSleep();
+    });
   }
 
   void _goToSleep() {
@@ -2477,7 +2587,12 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   void _openReport() {
     _restart?.cancel();
     _sleep?.cancel();
-    _quietly(_cancelEar);
+    if (_capture != null) {
+      _capture!.controller.stop('report');
+      _onCaptureStopped('resume');
+    } else {
+      _quietly(_cancelEar);
+    }
     UiSound.play(UiSoundKind.whoosh);
     setState(() {
       _report = true;
@@ -2488,6 +2603,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   void _resumeListening() {
     setState(() => _report = false);
+    if (_capture != null && _initialised) {
+      _tapCapture();
+      return;
+    }
     if (!_initialised) {
       _start();
       return;
@@ -2503,6 +2622,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   }
 
   Future<void> _changeLocale() async {
+    await _chooseSpeaker();
+    if (!mounted) return;
     final chosen = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -2526,6 +2647,25 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
                 ),
               ),
             ),
+            if (_speakerNames.isNotEmpty)
+              ListTile(
+                leading: const Icon(CupertinoIcons.speaker_2_fill),
+                title: Text(bi('Tamil voice', 'தமிழ் குரல்')),
+                subtitle: Text(_tamilSpeaker?['name'] ?? ''),
+                trailing: PopupMenuButton<String>(
+                  tooltip: bi('Choose voice', 'குரலைத் தேர்ந்தெடுக்கவும்'),
+                  onSelected: (name) async {
+                    await setSetting('vimoTamilSpeaker', name);
+                    if (!mounted) return;
+                    await _chooseSpeaker();
+                    if (context.mounted) Navigator.of(context).pop();
+                  },
+                  itemBuilder: (_) => [
+                    for (final name in _speakerNames)
+                      PopupMenuItem(value: name, child: Text(name)),
+                  ],
+                ),
+              ),
             for (final l in voiceLocales)
               ListTile(
                 title: Text(l.label),
@@ -2565,7 +2705,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     final capture = _capture;
     if (capture != null) {
       capture.controller.locale = chosen;
-      if (!_running && _initialised) _running = true;
+      if (!_running || !capture.controller.open) return;
       _scheduleListen();
       return;
     }
@@ -3998,7 +4138,7 @@ class _VoiceOrb extends StatelessWidget {
   final bool speaking;
   final bool listening;
   final bool error;
-  final double level;
+  final ValueListenable<double> level;
   final VoidCallback onTap;
 
   const _VoiceOrb({
@@ -4023,7 +4163,7 @@ class _VoiceOrb extends StatelessWidget {
         ? [Ink.orange, Ink.tint]
         : [Ink.violet, Ink.deepPurple];
     // Android reports roughly -2..10 dB; the web reports nothing.
-    final voice = ((level + 2) / 12).clamp(0.0, 1.0);
+    final voice = ((level.value + 2) / 12).clamp(0.0, 1.0);
     // 89 × φ normally; 89 when a help card needs the room.
     final size = error ? 89.0 : 144.0;
     return Semantics(
@@ -4034,11 +4174,11 @@ class _VoiceOrb extends StatelessWidget {
       child: GestureDetector(
         onTap: onTap,
         child: AnimatedBuilder(
-          animation: Listenable.merge([animation, hearing]),
+          animation: Listenable.merge([animation, hearing, level]),
           builder: (context, _) {
             final t = Curves.easeInOut.transform(animation.value);
             // Rises and settles with each burst of words.
-            final beat = hearing.isAnimating
+            final beat = hearing.status == AnimationStatus.forward
                 ? math.sin(math.pi * hearing.value)
                 : 0.0;
             final heard = math.max(voice, beat);
@@ -4103,7 +4243,7 @@ class _ListeningBars extends StatelessWidget {
   final Animation<double> hearing;
   final bool active;
   final bool speaking;
-  final double level;
+  final ValueListenable<double> level;
 
   const _ListeningBars({
     required this.breath,
@@ -4120,10 +4260,10 @@ class _ListeningBars extends StatelessWidget {
       child: SizedBox(
         height: Space.s24,
         child: AnimatedBuilder(
-          animation: Listenable.merge([breath, hearing]),
+          animation: Listenable.merge([breath, hearing, level]),
           builder: (context, _) {
-            final voice = ((level + 2) / 12).clamp(0.0, 1.0);
-            final beat = hearing.isAnimating
+            final voice = ((level.value + 2) / 12).clamp(0.0, 1.0);
+            final beat = hearing.status == AnimationStatus.forward
                 ? math.sin(math.pi * hearing.value)
                 : 0.0;
             final energy = speaking ? .55 : math.max(voice, beat);

@@ -21,6 +21,7 @@ extension type _Mic(JSObject _) implements JSObject {
   external void gate(int generation, bool on);
   external void stop(int generation, String reason);
   external String capabilities();
+  external int generation();
   external bool expectLive(int generation);
   external bool connectLive(
     int generation,
@@ -41,6 +42,11 @@ CaptureBackend? webCaptureBackend() =>
     _mic == null ? null : WebCaptureBackend();
 
 class WebCaptureBackend implements CaptureBackend {
+  // The JS mic lives for a page, but each Flutter route starts at 1.
+  // Translate both ways. A disposed route cannot stop its successor.
+  int _local = -1;
+  int _page = -1;
+
   final _events = StreamController<CaptureEvent>.broadcast(sync: true);
 
   @override
@@ -59,7 +65,8 @@ class WebCaptureBackend implements CaptureBackend {
   void _onEvent(JSString raw) {
     try {
       final m = jsonDecode(raw.toDart) as Map<String, dynamic>;
-      final gen = (m['gen'] as num?)?.toInt() ?? -1;
+      if (m['gen'] != _page) return;
+      final gen = _local;
       switch (m['type']) {
         case 'phase':
           _events.add(
@@ -70,6 +77,10 @@ class WebCaptureBackend implements CaptureBackend {
               code: m['code'] as String?,
             ),
           );
+        case 'speech':
+          if (m['on'] == true) {
+            _events.add(CapturePhaseEvent(gen, 'speech-start'));
+          }
         case 'level':
           _events.add(CaptureLevelEvent(gen, (m['level'] as num).toDouble()));
         case 'live':
@@ -102,10 +113,11 @@ class WebCaptureBackend implements CaptureBackend {
     JSNumber? utterance,
     JSBoolean? live,
   ) {
+    if (gen.toDartInt != _page) return;
     _events.add(
       CaptureSpeechEvent(
         CapturedSpeech(
-          gen.toDartInt,
+          _local,
           wav.toDart,
           seconds.toDartDouble,
           utterance: utterance?.toDartInt ?? 0,
@@ -136,7 +148,9 @@ class WebCaptureBackend implements CaptureBackend {
     final mic = _mic;
     if (mic == null) return Future.error(const CaptureFailure('unsupported'));
     // Called synchronously from the tap: the JS opens the mic right here.
-    final promise = mic.start(generation, _onEvent.toJS, _onSegment.toJS);
+    _local = generation;
+    _page = mic.generation() + 1;
+    final promise = mic.start(_page, _onEvent.toJS, _onSegment.toJS);
     return _wrap(promise);
   }
 
@@ -144,34 +158,39 @@ class WebCaptureBackend implements CaptureBackend {
   Future<void> resumeAudio(int generation) {
     final mic = _mic;
     if (mic == null) return Future.error(const CaptureFailure('unsupported'));
-    return _wrap(mic.resumeAudio(generation));
+    if (generation != _local) return Future.error(const CaptureFailure('cancelled'));
+    return _wrap(mic.resumeAudio(_page));
   }
 
   @override
   void gate(int generation, bool on) {
     try {
-      _mic?.gate(generation, on);
+      if (generation != _local) return;
+      _mic?.gate(_page, on);
     } catch (_) {}
   }
 
   @override
   void stop(int generation, String reason) {
     try {
-      _mic?.stop(generation, reason);
+      if (generation != _local) return;
+      _mic?.stop(_page, reason);
     } catch (_) {}
   }
 
   @override
   void expectLive(int generation) {
     try {
-      _mic?.expectLive(generation);
+      if (generation != _local) return;
+      _mic?.expectLive(_page);
     } catch (_) {}
   }
 
   @override
   void connectLive(int generation, LiveTicket ticket) {
     try {
-      _mic?.connectLive(generation, ticket.url, ticket.token, ticket.setupJson);
+      if (generation != _local) return;
+      _mic?.connectLive(_page, ticket.url, ticket.token, ticket.setupJson);
     } catch (_) {
       cancelLive(generation, 'connect');
     }
@@ -180,14 +199,16 @@ class WebCaptureBackend implements CaptureBackend {
   @override
   void cancelLive(int generation, String reason) {
     try {
-      _mic?.cancelLive(generation, reason);
+      if (generation != _local) return;
+      _mic?.cancelLive(_page, reason);
     } catch (_) {}
   }
 
   @override
   void endSilence(int generation, int ms) {
     try {
-      _mic?.endSilence(generation, ms);
+      if (generation != _local) return;
+      _mic?.endSilence(_page, ms);
     } catch (_) {}
   }
 }

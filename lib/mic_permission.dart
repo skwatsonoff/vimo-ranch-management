@@ -96,9 +96,16 @@ class NativeMicPermissionBackend implements MicPermissionBackend {
 
   @override
   Future<MicAccess> request({bool speech = false}) async {
-    var access = _map(await Permission.microphone.request());
+    var access = _map(await Permission.microphone.status);
+    if (access == MicAccess.denied) {
+      access = _map(await Permission.microphone.request());
+    }
     if (access.isGranted && _needsSpeech(speech)) {
-      access = _worst(access, _map(await Permission.speech.request()));
+      var service = _map(await Permission.speech.status);
+      if (service == MicAccess.denied) {
+        service = _map(await Permission.speech.request());
+      }
+      access = _worst(access, service);
     }
     return access;
   }
@@ -140,6 +147,7 @@ MicPermissionBackend _defaultBackend() {
 class MicPermission {
   MicPermission._();
 
+  static final _requests = <(MicPermissionBackend, bool), Future<MicAccess>>{};
   static MicPermissionBackend backend = _defaultBackend();
 
   /// Receives every check and its result (the voice diagnostics log).
@@ -160,6 +168,15 @@ Future<MicAccess> ensureMicPermission({
   bool ask = true,
 }) async {
   final backend = MicPermission.backend;
+  if (!ask) return _ensureMic(backend, speech, false);
+  final key = (backend, speech);
+  return MicPermission._requests.putIfAbsent(key, () =>
+      _ensureMic(backend, speech, true).whenComplete(() {
+        MicPermission._requests.remove(key);
+      }));
+}
+
+Future<MicAccess> _ensureMic(MicPermissionBackend backend, bool speech, bool ask) async {
   MicAccess access;
   try {
     access = await backend.status(speech: speech);

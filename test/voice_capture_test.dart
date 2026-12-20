@@ -263,6 +263,25 @@ void main() {
     expect(logs.where((l) => l['type'] == 'asr_missed').length, 3);
   });
 
+  test('a delayed reply from a previous route cannot pin processing', () async {
+    final first = voice.startFromTap();
+    mic.ready();
+    await pumpEventQueue();
+    mic.speak(first);
+    voice.stop();
+    final next = voice.startFromTap();
+    mic.ready();
+    await pumpEventQueue();
+    mic.speak(next);
+    asr.calls.last.complete('கண்மணி');
+    await pumpEventQueue();
+    expect(voice.phase, CapturePhase.listening);
+    asr.calls.first.complete('old');
+    await pumpEventQueue();
+    expect(voice.inFlight, 0);
+    expect(heard, ['கண்மணி']);
+  });
+
   test('a stuck start times out', () async {
     final v = VoiceCaptureController(
       backend: mic,

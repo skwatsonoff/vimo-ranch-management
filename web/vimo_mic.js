@@ -69,6 +69,9 @@
   let sink = null;        // silent gain so the graph keeps pulling
   let watchdog = null;
   let framesSeen = 0;
+  let lastFrame = 0;
+  let lastMeter = -100;
+  let healthTimer = null;
   let gated = false;
   const detach = [];      // listeners to remove on release
   let screenLock = null;  // keeps the screen on while VIMO AI listens
@@ -147,6 +150,9 @@
 
   // Releases every audio resource. Safe to call many times.
   function release() {
+    clearInterval(healthTimer);
+    healthTimer = null;
+    lastMeter = -100;
     closeLive('release');
     letScreenSleep();
     if (watchdog) { clearTimeout(watchdog); watchdog = null; }
@@ -222,16 +228,22 @@
 
   function frame(raw, myGen) {
     if (myGen !== gen || !context) return;
+    lastFrame = now();
     framesSeen++;
     if (phase === 'starting' && framesSeen >= 2 && track && track.readyState === 'live' && !track.muted) {
       if (watchdog) { clearTimeout(watchdog); watchdog = null; }
+      monitorFrames(myGen);
       setPhase('ready', { sampleRate: context.sampleRate, worklet: !!(node && node.port) });
     }
     if (phase !== 'ready' || gated) return;
     const f = resample(raw, context.sampleRate);
     const ms = (f.length / RATE) * 1000;
     const level = rms(f);
-    emit({ type: 'level', gen, level: Math.min(10, level * 120) });
+    // Metering is visual only. Keep every PCM sample for transcription.
+    if (lastFrame - lastMeter >= 60) {
+      lastMeter = lastFrame;
+      emit({ type: 'level', gen, level: Math.min(10, level * 120) });
+    }
     const loud = level > Math.max(floor * 2.6, 0.011);
     if (!inSpeech) {
       floor = floor * 0.95 + Math.min(level, 0.05) * 0.05;
@@ -624,13 +636,41 @@
     return null;
   }
 
-  async function buildGraph(myGen) {
+  // Safari can leave a live track and running context but stop delivering
+  // worklet buffers. Recover on the existing grant, never call getUserMedia.
+  function monitorFrames(myGen) {
+    let attempting = false;
+    healthTimer = setInterval(() => {
+      if (myGen !== gen || phase !== 'ready') return;
+      const reason = interruptionActive();
+      if (reason) { interrupt(reason, myGen); return; }
+      if (now() - lastFrame < 2400) { attempting = false; return; }
+      if (attempting || !track || track.readyState !== 'live' || track.muted ||
+          !context || context.state !== 'running') {
+        interrupt('no-frames', myGen);
+        return;
+      }
+      attempting = true;
+      lastFrame = now();
+      emit({ type: 'diag', gen, step: 'repair-graph' });
+      resetSpeech();
+      resampler = null;
+      if (node && node.port) node.port.onmessage = null;
+      if (node) node.onaudioprocess = null;
+      for (const part of [source, node, sink]) {
+        try { part.disconnect(); } catch (_) {}
+      }
+      buildGraph(myGen, true).catch(() => interrupt('graph-failed', myGen));
+    }, 1200);
+  }
+
+  async function buildGraph(myGen, fallback = false) {
     source = context.createMediaStreamSource(stream);
     sink = context.createGain();
     sink.gain.value = 0;
     sink.connect(context.destination);
     let usedWorklet = false;
-    if (context.audioWorklet && typeof AudioWorkletNode === 'function') {
+    if (!fallback && context.audioWorklet && typeof AudioWorkletNode === 'function') {
       try {
         const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
         try { await context.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
@@ -767,6 +807,7 @@
       if (myGen !== gen) throw new Error('cancelled');
       const code = errorCode(e);
       const state = code === 'not-allowed' ? await permissionState() : null;
+      if (myGen !== gen || phase !== 'starting') throw new Error('cancelled');
       release();
       setPhase('error', { code, permission: state });
       throw new Error(code + (state === 'denied' ? ':blocked' : ''));

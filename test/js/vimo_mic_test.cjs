@@ -201,6 +201,26 @@ async function check(name, fn) {
     await p.close();
   });
 
+  await check('stalled worklet recovers without another permission request', async () => {
+    const p = await fresh(() => {
+      const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      window.requests = 0;
+      navigator.mediaDevices.getUserMedia = (c) => { requests++; return real(c); };
+      const Worklet = window.AudioWorkletNode;
+      window.AudioWorkletNode = class extends Worklet {
+        constructor(...a) { super(...a); window.livePort = this.port; }
+      };
+    });
+    assert.equal(await p.evaluate(() => go(1)), 'ready');
+    await p.evaluate(() => { livePort.onmessage = null; log.length = 0; });
+    await p.waitForFunction(() => log.some(e => e.step === 'repair-graph'), null, {timeout: 6500});
+    await p.waitForFunction(() => log.some(e => e.type === 'level'), null, {timeout: 3500});
+    assert.equal(await p.evaluate(() => requests), 1);
+    assert.equal(await p.evaluate(() => vimoMic.phase()), 'ready');
+    await p.evaluate(() => vimoMic.stop(1));
+    await p.close();
+  });
+
   await check('input route change (Bluetooth) interrupts', async () => {
     const p = await fresh();
     assert.equal(await p.evaluate(() => go(1)), 'ready');

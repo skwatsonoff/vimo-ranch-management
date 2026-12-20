@@ -4,6 +4,14 @@ import 'package:ranch_management/mic_permission.dart';
 import 'fake_mic_backend.dart';
 
 void main() {
+  test('two concurrent voice starts share one system prompt', () async {
+    final fake = FakeMicBackend(statuses: [MicAccess.denied], requests: [MicAccess.granted]);
+    MicPermission.backend = fake;
+    expect(await Future.wait([ensureMicPermission(speech: true),
+      ensureMicPermission(speech: true)]), [MicAccess.granted, MicAccess.granted]);
+    expect(fake.requestCalls, 1);
+  });
+
   final events = <String>[];
   setUp(() {
     events.clear();

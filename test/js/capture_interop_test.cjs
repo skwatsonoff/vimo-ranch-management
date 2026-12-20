@@ -66,6 +66,11 @@ function utteranceWav() {
     await p.waitForFunction(() => lines.includes('phase:interrupted:lifecycle-paused'), null, { timeout: 4000 });
     assert.equal(JSON.parse(await p.evaluate(() => vimoMic.held())).stream, false);
   });
+  await check('fresh milk screen starts again at local session 1', async () => {
+    await p.evaluate(() => { lines.length = 0; probeReopen(); });
+    await p.waitForFunction(() => lines.includes('phase:listening'), null, { timeout: 7000 });
+    await p.evaluate(() => probeInterrupt());
+  });
   await check('live words: Dart gets interim words and one final sentence; the sentence path is not used', async () => {
     const q = await ctx.newPage();
     await q.addInitScript(() => {

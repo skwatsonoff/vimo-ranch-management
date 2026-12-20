@@ -365,6 +365,7 @@ class VoiceCaptureController {
 
   final _phases = StreamController<CapturePhase>.broadcast();
   final _transcripts = StreamController<String>.broadcast();
+  final _activity = StreamController<void>.broadcast();
   final _levels = StreamController<double>.broadcast();
   final _missed = StreamController<CaptureError>.broadcast();
   final _partials = StreamController<String>.broadcast();
@@ -413,6 +414,7 @@ class VoiceCaptureController {
 
   /// Each sentence written down, for the current generation only.
   Stream<String> get transcripts => _transcripts.stream;
+  Stream<void> get activity => _activity.stream;
   Stream<double> get levels => _levels.stream;
 
   /// A sentence was heard but could not be written down; still listening.
@@ -472,6 +474,7 @@ class VoiceCaptureController {
       return _generation;
     }
     final generation = ++_generation;
+    _inFlight = 0;
     _interruption = null;
     _missedInRow = 0;
     _liveClips.clear();
@@ -572,6 +575,10 @@ class VoiceCaptureController {
           when _phase != CapturePhase.connecting &&
               _phase != CapturePhase.error:
         _set(CapturePhase.error, error: captureErrorFromCode(code ?? 'other'));
+      case CapturePhaseEvent(phase: 'speech-start'):
+        if (_phase == CapturePhase.listening || _phase == CapturePhase.processing) {
+          _activity.add(null);
+        }
       case CapturePhaseEvent():
         break;
       case CaptureLevelEvent(:final level):
@@ -744,7 +751,11 @@ class VoiceCaptureController {
       if (!isCurrent(generation)) return;
       if (_phase == CapturePhase.processing) _set(CapturePhase.listening);
     } finally {
-      _inFlight--;
+      // Previous sessions may still be waiting for a network reply.
+      if (generation == _generation) {
+        _inFlight--;
+        _backToListening();
+      }
     }
   }
 
@@ -813,6 +824,7 @@ class VoiceCaptureController {
     await _sub.cancel();
     await _phases.close();
     await _transcripts.close();
+    await _activity.close();
     await _levels.close();
     await _missed.close();
     await _partials.close();

@@ -49,6 +49,8 @@ class ProbeLive implements LiveWords {
 
 @JS('probeStart')
 external set _probeStart(JSFunction f);
+@JS('probeReopen')
+external set _probeReopen(JSFunction f);
 @JS('probeInterrupt')
 external set _probeInterrupt(JSFunction f);
 
@@ -72,6 +74,11 @@ void main() {
   controller.transcripts.listen((t) => probeLog('text:$t'));
   controller.partials.listen((t) => probeLog('partial:$t'));
   controller.missed.listen((e) => probeLog('missed:${e.name}'));
+  _probeReopen = (() {
+    unawaited(controller.dispose());
+    main();
+    controller.startFromTap();
+  }).toJS;
   _probeStart = (() {
     probeLog('gen:${controller.startFromTap()}');
   }).toJS;
