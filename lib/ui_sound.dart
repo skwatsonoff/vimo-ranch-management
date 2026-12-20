@@ -10,6 +10,7 @@ enum UiSoundKind {
   toggleOn('toggle_on.wav', .6),
   toggleOff('toggle_off.wav', .6),
   success('success.wav', .7),
+  calfBell('calf_bell.wav', .54),
   error('error.wav', .7),
   whoosh('whoosh.wav', .45),
   notification('notification.wav', .7);
@@ -34,9 +35,8 @@ class UiSound {
 
   static const String settingKey = 'uiSounds';
 
-  /// Sounds follow the phone: the ringer / Silent switch and its volume
-  /// decide, not a switch inside VIMO.
-  static bool get enabled => true;
+  /// Respect the saved sound preference as well as the audio session.
+  static bool get enabled => settingValue(settingKey, true) != false;
 
   static final Map<UiSoundKind, AudioPool> _pools = {};
   static final Set<Object> _holds = {};

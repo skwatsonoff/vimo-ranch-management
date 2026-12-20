@@ -1,0 +1,77 @@
+// Deterministic fallback-path tests. No hardware, account, network or npm.
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const path = require('node:path');
+const code = fs.readFileSync(path.resolve(__dirname,'../../web/vimo_mic.js'),'utf8');
+const window = Object.assign(new EventTarget(), {isSecureContext:true});
+window.top = window; window.self = window;
+const document = Object.assign(new EventTarget(), {visibilityState:'visible'});
+let time = 0, reads = 0, source, poll, inputs = [], segments = [], log = [];
+function part() {return {connect(){},disconnect(){}};}
+class Context extends EventTarget {
+  state = 'running';
+  sampleRate = 48000;
+  async resume(){}
+  async close(){this.state = 'closed';}
+  createGain(){return {...part(),gain:{}};}
+  createMediaStreamSource(){return part();}
+  createScriptProcessor(){return source = part();}
+}
+window.AudioContext = Context;
+const mediaDevices = new EventTarget();
+mediaDevices.getUserMedia = async () => {
+  reads++;
+  const track = Object.assign(new EventTarget(), {
+    readyState:'live', muted:false, stop(){this.readyState='ended';}
+  });
+  inputs.push(track);
+  return {getAudioTracks:()=>[track],getTracks:()=>[track]};
+};
+vm.runInNewContext(code,{window,document,navigator:{mediaDevices},performance:{now:()=>time},
+  setTimeout,clearTimeout,setInterval:f=>poll=f,clearInterval:()=>poll=null});
+const mic = window.vimoMic;
+const send = (n,volume=0) => {
+  const chunk = new Float32Array(1024);
+  for(let i=0;i<chunk.length;i++) chunk[i]=volume*Math.sin(i*Math.PI*2/96);
+  for(let i=0;i<n;i++) {
+    time += 1024/48;
+    source.onaudioprocess({inputBuffer:{getChannelData:()=>chunk}});
+  }
+};
+async function open(gen){
+  const ok = mic.start(gen, e=>log.push(JSON.parse(e)),(g,w)=>segments.push([g,w.length]));
+  await new Promise(resolve=>setImmediate(resolve));
+  send(4); assert.equal(await ok,'ready');
+}
+(async()=>{
+  await open(1);
+  for(let i=0;i<60;i++){
+    send(35,.2);send(60);poll();
+    assert.equal(segments.length,i+1);
+    mic.gate(1,true);send(30,.25);send(60);mic.gate(1,false);
+    assert.equal(segments.length,i+1);
+  }
+  assert.equal(reads,1);
+  assert.equal(log.filter(e=>e.type==='speech'&&e.on).length,60);
+  assert.ok(log.filter(e=>e.type==='level').length<2100);
+  console.log('PASS 60 utterances over 236s, 60 gated replies, one media request');
+  const old=source;
+  time+=3000;poll();
+  assert.notEqual(source,old);assert.equal(old.onaudioprocess,null);
+  send(36,.17);send(66);poll();assert.equal(segments.length,61);
+  assert.equal(reads,1);
+  console.log('PASS stalled graph recovers on original track');
+  document.visibilityState='hidden';document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(mic.phase(),'interrupted');assert.equal(poll,null);
+  assert.equal(inputs[0].readyState,'ended');
+  assert.equal(JSON.parse(mic.held()).buffered,0);
+  document.visibilityState='visible';await open(2);
+  mic.stop(1);assert.equal(mic.phase(),'ready');
+  time+=3000;poll();time+=3000;poll();
+  assert.equal(mic.phase(),'interrupted');assert.equal(inputs[1].readyState,'ended');
+  console.log('PASS hidden page, stale stop and failed repair release');
+  await open(3);mic.stop(3);
+  assert.equal(poll,null);assert.equal(inputs[2].readyState,'ended');
+  console.log('PASS manual stop releases mic and timers');
+})().catch(e=>{console.error(e);process.exitCode=1;});

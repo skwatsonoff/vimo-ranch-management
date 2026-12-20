@@ -483,6 +483,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     duration: const Duration(milliseconds: 520),
   );
 
+  late final _celebrate = AnimationController(
+    vsync: this, duration: const Duration(milliseconds: 940),
+  );
+
   String _locale = _defaultVoiceLocale();
   _VoicePhase _phase = _VoicePhase.sleeping;
   _Pending? _pending;
@@ -598,17 +602,21 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         _lines.add(_Line(_LineKind.entry, '', entryId: e.id));
       }
     }
-    if (!DevicePerformance.fast && !(WidgetsBinding
-        .instance
-        .platformDispatcher
-        .accessibilityFeatures
-        .disableAnimations)) {
-      _breath.repeat(reverse: true);
-    }
+
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _settleOldDraft();
       if (mounted && !_report) await _start();
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (Motion.reduced(context) || !TickerMode.of(context)) {
+      _breath.stop();
+    } else if (!_breath.isAnimating) {
+      _breath.repeat(reverse: true);
+    }
   }
 
   /// An old draft (another day or milking, or hours ago) is not silently
@@ -681,6 +689,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _level.dispose();
     _breath.dispose();
     _hear.dispose();
+    _celebrate.dispose();
     _scroll.dispose();
     for (final c in _litreFields.values) {
       c.dispose();
@@ -692,7 +701,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // A permission sheet produces inactive even while the page is visible.
     // Background, pagehide and real audio interruptions still release input.
-    if (state == AppLifecycleState.inactive) return;
+    if (state == AppLifecycleState.inactive &&
+        (_capture?.controller.phase == CapturePhase.connecting || _connectingMic)) {
+      return;
+    }
     _foreground = state == AppLifecycleState.resumed;
     if (_foreground) {
       // Capture never resumes by itself: the card asks for a tap.
@@ -708,7 +720,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       if (!_connectingMic && (_running || _micProblem != null)) unawaited(_resumeMic());
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
-        state == AppLifecycleState.detached) {
+        state == AppLifecycleState.inactive || state == AppLifecycleState.detached) {
       // Never listen in the background or on the lock screen. The capture
       // path also stops itself on pagehide/visibility; this covers the
       // Flutter side and the other engines.
@@ -1149,7 +1161,11 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   }
 
   Future<void> _listen() async {
-    if (!mounted || !_foreground || !_running || _report || _speaking || _starting || _geminiBusy) return;
+    if (!mounted || !_foreground || !_running || _report || _speaking || _geminiBusy) return;
+    if (_starting) {
+      _scheduleListen();
+      return;
+    }
     final engine = _engine;
     if (engine == null || _micError != null || engine.isListening) return;
     _starting = true;
@@ -1166,7 +1182,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         // every second; shortened as soon as words arrive.
         pauseFor: const Duration(seconds: 12),
         listenFor: const Duration(seconds: 55),
-      );
+      ).timeout(const Duration(seconds: 8));
       if (!_engineFactsLogged) {
         _engineFactsLogged = true;
         VoiceDiagnostics.log('engine_facts', engine.facts);
@@ -2454,7 +2470,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       ).catchError((Object _) {}));
     }
     HapticFeedback.lightImpact();
-    UiSound.play(UiSoundKind.success);
+    if (!Motion.reduced(context)) {
+      _celebrate.forward(from: 0);
+    }
+    UiSound.play(DevicePerformance.fast ? UiSoundKind.success : UiSoundKind.calfBell);
     _line(_LineKind.entry, '', entryId: entry.id);
     VoiceDiagnostics.log('entry_added', {
       'cow': entry.cow,
@@ -3135,9 +3154,11 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     return Column(
       key: const ValueKey('live'),
       children: [
-        const SizedBox(height: Space.s56 + Space.s8),
+        const SizedBox(height: Space.s12),
         _VoiceOrb(
           animation: _breath,
+          celebration: _celebrate,
+          thinking: _thinking || _geminiBusy,
           hearing: _hear,
           phase: _phase,
           speaking: _speaking,
@@ -3150,7 +3171,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
           breath: _breath,
           hearing: _hear,
           active:
-              _micError == null &&
+              _captureNeed == null && _micError == null &&
               (_speaking ||
                   _phase != _VoicePhase.sleeping ||
                   _partial.isNotEmpty),
@@ -4129,24 +4150,23 @@ class _VoiceHelp extends StatelessWidget {
   }
 }
 
-/// The listening orb: breathes while waiting for "Hey Vimo", glows orange
-/// when awake, swells with the voice level, and turns green while speaking.
+/// Static, cached illustration under a lightweight expression layer.
+/// All movement uses Flutter's display clock. No per-frame image decoding.
 class _VoiceOrb extends StatelessWidget {
-  final Animation<double> animation;
-  final Animation<double> hearing;
+  final Animation<double> animation, hearing, celebration;
   final _VoicePhase phase;
-  final bool speaking;
-  final bool listening;
-  final bool error;
+  final bool speaking, listening, thinking, error;
   final ValueListenable<double> level;
   final VoidCallback onTap;
 
   const _VoiceOrb({
     required this.animation,
     required this.hearing,
+    required this.celebration,
     required this.phase,
     required this.speaking,
     required this.listening,
+    required this.thinking,
     required this.error,
     required this.level,
     required this.onTap,
@@ -4155,85 +4175,163 @@ class _VoiceOrb extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final awake = phase != _VoicePhase.sleeping;
-    final colors = error
-        ? [Ink.red, const Color(0xFF8E1B2B)]
-        : speaking
-        ? [const Color(0xFF34C759), const Color(0xFF1E7B3A)]
-        : awake
-        ? [Ink.orange, Ink.tint]
-        : [Ink.violet, Ink.deepPurple];
-    // Android reports roughly -2..10 dB; the web reports nothing.
-    final voice = ((level.value + 2) / 12).clamp(0.0, 1.0);
-    // 89 × φ normally; 89 when a help card needs the room.
-    final size = error ? 89.0 : 144.0;
+    final size = error ? 98.0 : MediaQuery.sizeOf(context).height < 720 ? 132.0 : 184.0;
+    final compact = DevicePerformance.fast;
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final active = awake && listening && !thinking && !speaking && !error;
+    final tone = error ? Ink.red : speaking ? const Color(0xff507354)
+        : active ? const Color(0xff7341b3) : Ink.deepPurple;
+    final icon = error ? CupertinoIcons.mic_slash_fill
+        : speaking ? CupertinoIcons.waveform
+        : thinking ? CupertinoIcons.ellipsis : CupertinoIcons.mic_fill;
     return Semantics(
       button: true,
-      label: awake
-          ? bi('Listening. Tap to stop', 'கேட்கிறது. நிறுத்த தட்டவும்')
-          : bi('Tap to talk to VIMO', 'VIMO-விடம் பேச தட்டவும்'),
+      label: speaking ? bi('Stop speaking', 'பேச்சை நிறுத்து')
+          : active ? bi('Listening. Tap to stop', 'கேட்கிறேன். நிறுத்தத் தட்டுங்க')
+          : bi('Talk to VIMO', 'VIMO-விடம் பேசுங்க'),
       child: GestureDetector(
         onTap: onTap,
-        child: AnimatedBuilder(
-          animation: Listenable.merge([animation, hearing, level]),
-          builder: (context, _) {
-            final t = Curves.easeInOut.transform(animation.value);
-            // Rises and settles with each burst of words.
-            final beat = hearing.status == AnimationStatus.forward
-                ? math.sin(math.pi * hearing.value)
-                : 0.0;
-            final heard = math.max(voice, beat);
-            final swell = awake || speaking
-                ? .06 * t + .12 * heard
-                : .03 * t + .08 * beat;
-            final glow = (awake ? 34.0 : 21.0) + 21 * t + 34 * heard;
-            return SizedBox.square(
-              dimension: size + (error ? 21 : 55),
-              child: Center(
-                child: Transform.scale(
-                  scale: 1 + swell,
-                  child: Container(
-                    width: size,
-                    height: size,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: RadialGradient(
-                        center: const Alignment(-.35, -.45),
-                        radius: 1.05,
-                        colors: [
-                          Color.lerp(colors[0], Colors.white, .28)!,
-                          colors[0],
-                          colors[1],
-                        ],
-                        stops: const [0, .45, 1],
+        behavior: HitTestBehavior.opaque,
+        child: SizedBox.square(
+          dimension: size + 12,
+          child: Stack(alignment: Alignment.center, children: [
+            RepaintBoundary(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(size * .32),
+                child: SizedBox.square(
+                  dimension: size,
+                  child: CustomPaint(
+                    foregroundPainter: compact || reduced || error ? null :
+                        _VimoExpression(animation, hearing, celebration, level,
+                            speaking, active, thinking),
+                    child: RepaintBoundary(
+                      child: Image.asset('assets/images/vimo_cuddle.webp',
+                        fit: BoxFit.contain,
+                        cacheWidth: compact ? 288 : 576,
+                        filterQuality: FilterQuality.low,
+                        excludeFromSemantics: true,
+                        errorBuilder: (_, _, _) => Icon(icon, color: tone, size: 54),
                       ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: colors[0].withValues(
-                            alpha: listening || speaking ? .45 : .25,
-                          ),
-                          blurRadius: glow,
-                          spreadRadius: 2 + 8 * heard,
-                        ),
-                      ],
-                    ),
-                    child: Icon(
-                      error
-                          ? CupertinoIcons.mic_slash_fill
-                          : speaking
-                          ? CupertinoIcons.waveform
-                          : CupertinoIcons.mic_fill,
-                      size: error ? 34 : 55,
-                      color: Colors.white,
                     ),
                   ),
                 ),
               ),
-            );
-          },
+            ),
+            Positioned(
+              bottom: 0, right: size * .05,
+              child: AnimatedContainer(
+                duration: reduced ? Duration.zero : Motion.quick,
+                width: 38, height: 38,
+                decoration: BoxDecoration(
+                  color: tone, shape: BoxShape.circle,
+                  border: Border.all(width: 3, color: Ink.surface),
+                ),
+                child: Icon(icon, color: Colors.white, size: 18),
+              ),
+            ),
+          ]),
         ),
       ),
     );
   }
+}
+
+class _VimoExpression extends CustomPainter {
+  final Animation<double> clock, hearing, celebration;
+  final ValueListenable<double> level;
+  final bool speaking, active, thinking;
+  _VimoExpression(this.clock, this.hearing, this.celebration, this.level,
+      this.speaking, this.active, this.thinking)
+      : super(repaint: Listenable.merge([clock, hearing, celebration, level]));
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 1254);
+    final t = clock.value * math.pi * 2;
+    final beat = math.sin(math.pi * hearing.value);
+    if (speaking) {
+      // Syllable rhythm during TTS, not a phoneme decoder.
+      final jaw = (.43 + .34 * math.sin(8 * t) + .2 * math.sin(3 * t))
+          .clamp(.04, .98).toDouble();
+      _smile(canvas, jaw);
+    } else if (active) {
+      final energy = math.max(beat, (level.value / 9).clamp(0.0, 1.0));
+      for (var i = 0; i < 2; i++) {
+        final d = 54.0 + 36 * i + 8 * math.sin(t) + 20 * energy;
+        canvas.drawArc(Rect.fromCircle(center: const Offset(1000, 445), radius: d),
+            -.94, 1.12, false, Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeCap = StrokeCap.round
+              ..strokeWidth = 10
+              ..color = const Color(0xff9151bd).withValues(alpha: .36 + .62 * energy));
+      }
+    }
+    if (thinking) {
+      for (var i = 0; i < 3; i++) {
+        final wave = math.sin(t * 3 - i * .9);
+        canvas.drawCircle(Offset(808.0 + i * 50, 210 - 14 * wave),
+            13 + 4 * wave, Paint()..color = const Color(0xff8456ac));
+      }
+    }
+    final p = celebration.value;
+    if (p > 0 && p < 1) {
+      for (var i = 0; i < 3; i++) {
+        final u = (p - .115 * i) / .76;
+        if (u <= 0 || u >= 1) continue;
+        final ease = Curves.easeOutCubic.transform(u);
+        final x = 940 + (i - 1) * 130 * ease;
+        final y = 262 - (i == 1 ? 183 : 118) * ease;
+        canvas.save();
+        canvas.translate(x, y);
+        canvas.rotate((i - 1) * .28);
+        canvas.scale(math.sin(math.pi * u) * (i == 1 ? 1 : .72));
+        canvas.drawPath(_heart, Paint()..color = i == 1
+            ? const Color(0xff8846b1) : const Color(0xffe17caa));
+        canvas.restore();
+      }
+    }
+    canvas.restore();
+  }
+
+  static final _heart = Path()
+    ..moveTo(0, 48)
+    ..cubicTo(-85, -5, -33, -65, 0, -26)
+    ..cubicTo(33, -65, 85, -5, 0, 48)
+    ..close();
+
+  static final _skin = Paint()..shader = const LinearGradient(
+    begin: Alignment.topCenter, end: Alignment.bottomCenter,
+    colors: [Color(0xffffba98), Color(0xffffb38e)],
+  ).createShader(const Rect.fromLTWH(520, 390, 90, 85));
+
+  void _smile(Canvas c, double open) {
+    // Re-draw the jaw, teeth and tongue in illustration coordinates.
+    c.drawRRect(RRect.fromRectAndRadius(const Rect.fromLTWH(524, 391, 84, 82),
+        const Radius.circular(14)), _skin);
+    c.save();
+    c.translate(566, 411);
+    c.rotate(-.35);
+    final depth = 12 + 45 * open;
+    final w = 32 + 9 * open;
+    final lip = Path()
+      ..moveTo(-w, 0)
+      ..quadraticBezierTo(0, 6, w, 0)
+      ..cubicTo(w - 6, depth * 1.32, -w + 6, depth * 1.32, -w, 0)
+      ..close();
+    c.drawPath(lip, Paint()..color = const Color(0xff8a2a38));
+    c.clipPath(lip);
+    c.drawOval(Rect.fromCenter(center: Offset(0, depth), width: 62, height: depth * .86),
+        Paint()..color = const Color(0xfff78085));
+    c.drawOval(const Rect.fromLTWH(-29, -7, 58, 17),
+        Paint()..color = const Color(0xfffff1e9));
+    c.restore();
+  }
+
+  @override
+  bool shouldRepaint(_VimoExpression old) => speaking != old.speaking ||
+      active != old.active || thinking != old.thinking || old.clock != clock ||
+      old.level != level || old.celebration != celebration || old.hearing != hearing;
 }
 
 /// Five bars under the orb that dance while VIMO hears or speaks, and rest
@@ -4255,7 +4353,17 @@ class _ListeningBars extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = speaking ? const Color(0xFF34C759) : Ink.orange;
+    final color = speaking ? const Color(0xff43815d) : Ink.violet;
+    if (MediaQuery.disableAnimationsOf(context) || DevicePerformance.fast) {
+      return SizedBox(height: Space.s24, child: Center(
+        child: AnimatedContainer(
+          duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : Motion.quick,
+          height: 4, width: active ? 52 : 20,
+          decoration: ShapeDecoration(shape: const StadiumBorder(),
+              color: active ? color : Ink.faint),
+        ),
+      ));
+    }
     return ExcludeSemantics(
       child: SizedBox(
         height: Space.s24,
@@ -4272,8 +4380,7 @@ class _ListeningBars extends StatelessWidget {
               children: [
                 for (int i = 0; i < 5; i++) ...[
                   if (i > 0) const SizedBox(width: Space.s4),
-                  AnimatedContainer(
-                    duration: Motion.quick,
+                  Container(
                     width: Space.s4,
                     height: active
                         ? Space.s4 +
