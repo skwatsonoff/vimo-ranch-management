@@ -89,6 +89,10 @@ flutter:
     - assets/l10n/
     - assets/sounds/
     - assets/voice/
+    - assets/mascot/rig/
+    - assets/mascot/atlas/high/
+    - assets/mascot/atlas/mid/
+    - assets/mascot/atlas/low/
     - assets/fonts/NotoSansTamil-OFL.txt
 
   fonts:

@@ -59,6 +59,7 @@ import 'mic_permission.dart';
 import 'voice_diagnostics.dart';
 import 'voice_understanding.dart';
 import 'voice_engine.dart';
+import 'mascot/lab.dart';
 import 'voice_capture.dart';
 import 'voice_capture_platform.dart';
 import 'voice_capture_engine.dart';

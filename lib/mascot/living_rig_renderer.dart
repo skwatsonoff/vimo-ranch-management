@@ -1,0 +1,125 @@
+import 'dart:ui' as ui;
+import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
+import '../voice_session.dart';
+import 'rig_model.dart';
+import 'rig_evaluator.dart';
+import 'mascot_director.dart';
+import 'motion_layers.dart';
+import 'rig_painter.dart';
+import 'still_renderer.dart';
+import 'mascot_renderer.dart';
+
+class LivingRigRenderer extends StatefulWidget implements MascotRenderer {
+  const LivingRigRenderer({super.key,required this.state,required this.tier,
+    this.onTap,this.meter,this.events,this.measure,this.tilt=0,this.height=184});
+  final VoiceState state;
+  final RenderTier tier;
+  final VoidCallback? onTap;
+  final ValueNotifier<double>? meter;
+  final ValueNotifier<VoiceEventKind?>? events;
+  final void Function(double)? measure;
+  final double tilt,height;
+  @override
+  Widget render()=>this;
+  @override
+  State<LivingRigRenderer> createState()=>_LivingRigState();
+}
+
+class _LivingRigState extends State<LivingRigRenderer> with SingleTickerProviderStateMixin,WidgetsBindingObserver {
+  late final Ticker ticker=createTicker(_frame);
+  final director=MascotDirector();
+  final pose=MotionLayers();
+  final repaint=ValueNotifier(0);
+  ui.Image? image;
+  RigPainter? painter;
+  int epoch=0,last=0;
+  bool visible=true,foreground=true,reduced=false;
+  void _event(){
+    final event=widget.events?.value;
+    if(event!=null)director.onEvent(event);
+  }
+  @override
+  void initState(){
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    director.update(widget.state);
+    widget.events?.addListener(_event);
+    WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_load();});
+  }
+  Future<void> _load() async {
+    final token=++epoch,tier=widget.tier;
+    try{
+      final model=RigModel.parse(await rootBundle.loadString('assets/mascot/rig/vimo_pair.rig.json'),tier);
+      final bytes=await rootBundle.load('assets/mascot/atlas/${tier.name}/vimo_pair_0.webp');
+      final codec=await ui.instantiateImageCodec(Uint8List.sublistView(bytes));
+      final frame=await codec.getNextFrame();
+      codec.dispose();
+      if(!mounted||token!=epoch){frame.image.dispose();return;}
+      final old=image;
+      image=frame.image;
+      final next=RigPainter(pose,RigEvaluator(model),director,frame.image,repaint);
+      final recorder=ui.PictureRecorder();
+      next.paint(Canvas(recorder),const Size.square(32));
+      recorder.endRecording().dispose();
+      setState(()=>painter=next);
+      WidgetsBinding.instance.addPostFrameCallback((_){old?.dispose();});
+      _refresh();
+    }catch(_){ /* Keep the still and leave microphone controls usable. */ }
+  }
+  @override
+  void didUpdateWidget(LivingRigRenderer oldWidget){
+    super.didUpdateWidget(oldWidget);
+    director.update(widget.state);
+    if(widget.tier!=oldWidget.tier)_load();
+    if(oldWidget.events!=widget.events){
+      oldWidget.events?.removeListener(_event);
+      widget.events?.addListener(_event);
+    }
+  }
+  @override
+  void didChangeDependencies(){
+    super.didChangeDependencies();
+    visible=TickerMode.of(context);
+    reduced=MediaQuery.maybeDisableAnimationsOf(context)??false;
+    _refresh();
+  }
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state){
+    foreground=state==AppLifecycleState.resumed;
+    _refresh();
+  }
+  void _refresh(){
+    if(visible && foreground && painter!=null){
+      if(!ticker.isActive){last=0;ticker.start();}
+    }else if(ticker.isActive){ticker.stop();}
+  }
+  void _frame(Duration elapsed){
+    final delta=elapsed.inMicroseconds-last;
+    if(delta<=0)return;
+    if(widget.tier==RenderTier.low && priority(director.state)>2 &&
+        director.gesture==null && delta<32000)return;
+    last=elapsed.inMicroseconds;
+    widget.measure?.call(delta/1000);
+    pose.tiltAdjust=widget.tilt;
+    pose.advance(director,widget.tier,(delta/1000000).clamp(0,.05),
+        (widget.meter?.value??0)/10,reduced);
+    repaint.value++;
+  }
+  @override
+  void dispose(){
+    WidgetsBinding.instance.removeObserver(this);
+    widget.events?.removeListener(_event);
+    ticker.dispose();
+    image?.dispose();
+    repaint.dispose();
+    super.dispose();
+  }
+  @override
+  Widget build(BuildContext context)=>Semantics(
+    label:'VIMO • சோதனை ஓவியம் • ${widget.state.name}',button:widget.onTap!=null,
+    child:GestureDetector(behavior:HitTestBehavior.opaque,onTap:widget.onTap,
+      child:RepaintBoundary(child:SizedBox(height:widget.height,width:double.infinity,
+        child:painter==null?StillRenderer().render():CustomPaint(painter:painter)))));
+}
