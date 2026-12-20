@@ -4286,7 +4286,8 @@ class _VoiceOrbState extends State<_VoiceOrb> with WidgetsBindingObserver {
       widget.celebration.addStatusListener(_reward);
     }
     if ((_player != null && !_canPlay) || widget.error ||
-        (_generation == 0 && (widget.listening || widget.speaking))) {
+        (widget.speaking && !oldWidget.speaking) ||
+        (widget.listening && !oldWidget.listening && !widget.celebration.isAnimating)) {
       _stop();
     }
   }
@@ -4324,7 +4325,9 @@ class _VoiceOrbState extends State<_VoiceOrb> with WidgetsBindingObserver {
         : widget.speaking ? CupertinoIcons.waveform
         : widget.thinking ? CupertinoIcons.ellipsis : CupertinoIcons.mic_fill;
     final motion = !reduced && !widget.error && !UiSound._testing;
-    final play = motion && _dancing;
+    // After the dance, keep the standing nuzzle while waiting for a tap.
+    // Let replies take priority over a previous celebration.
+    final play = motion && _dancing && !widget.speaking;
     final still = Image.asset('assets/images/vimo_stand.webp',
         fit: BoxFit.contain, excludeFromSemantics: true,
         errorBuilder: (_, _, _) => Icon(icon, color: tone, size: 54));
@@ -4355,7 +4358,7 @@ class _VoiceOrbState extends State<_VoiceOrb> with WidgetsBindingObserver {
                     if (play)
                       if (compact) clip('lite')
                       else VimoDance(key: ValueKey(_generation), fallback: clip('lite'))
-                    else if (motion && !compact)
+                    else if (motion && !compact && (active || widget.speaking || widget.thinking))
                       clip(widget.speaking ? 'talk' : 'listen'),
                     if (motion && !compact)
                       CustomPaint(painter: _VoiceSignals(widget.animation,
@@ -4415,7 +4418,7 @@ class _VoiceSignals extends CustomPainter {
     final t = clock.value * math.pi * 2;
     if (thinking) {
       for (int i = 0; i < 3; i++) {
-        canvas.drawCircle(Offset(size.width * .73 + 9 * i,
+        canvas.drawCircle(Offset(size.width * .70 + 9 * i,
             size.height * .24 + 2 * math.sin(t * 3 - i)), 2.7, p);
       }
     } else if (active) {
@@ -4427,7 +4430,7 @@ class _VoiceSignals extends CustomPainter {
         ..strokeCap = StrokeCap.round;
       for (var i = 0; i < 2; i++) {
         canvas.drawArc(Rect.fromCircle(center: Offset(
-            size.width * .77, size.height * .44),
+            size.width * .73, size.height * .43),
             radius: 10 + i * 4 + 4 * a), -2.25, 1.18, false, p);
       }
     }
