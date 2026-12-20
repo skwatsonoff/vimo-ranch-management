@@ -2511,7 +2511,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       ).catchError((Object _) {}));
     }
     HapticFeedback.lightImpact();
-    if (!Motion.reduced(context)) {
+    if (!(MediaQuery.maybeDisableAnimationsOf(context) ?? false)) {
       _celebrate.forward(from: 0);
     }
     UiSound.play(DevicePerformance.fast ? UiSoundKind.success : UiSoundKind.calfBell);
@@ -3202,6 +3202,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         _VoiceOrb(
           animation: _breath,
           celebration: _celebrate,
+          replay: _captureNeed != null && !_running,
           thinking: _thinking || _geminiBusy,
           hearing: _hear,
           phase: _phase,
@@ -4194,12 +4195,12 @@ class _VoiceHelp extends StatelessWidget {
   }
 }
 
-/// Static, cached illustration under a lightweight expression layer.
-/// All movement uses Flutter's display clock. No per-frame image decoding.
-class _VoiceOrb extends StatelessWidget {
+/// Standing full-body performance. Listening and reply loops are separate
+/// from the dance, so the voice recognizer never waits for a visual cue.
+class _VoiceOrb extends StatefulWidget {
   final Animation<double> animation, hearing, celebration;
   final _VoicePhase phase;
-  final bool speaking, listening, thinking, error;
+  final bool speaking, listening, thinking, error, replay;
   final ValueListenable<double> level;
   final VoidCallback onTap;
 
@@ -4212,170 +4213,241 @@ class _VoiceOrb extends StatelessWidget {
     required this.listening,
     required this.thinking,
     required this.error,
+    required this.replay,
     required this.level,
     required this.onTap,
   });
 
   @override
+  State<_VoiceOrb> createState() => _VoiceOrbState();
+}
+
+class _VoiceOrbState extends State<_VoiceOrb> with WidgetsBindingObserver {
+  Timer? _end;
+  AudioPlayer? _player;
+  bool _dancing = true;
+  bool _visible = true;
+  int _generation = 0;
+  bool get _canPlay => widget.replay && !widget.listening &&
+      !widget.speaking && !widget.thinking && !widget.error;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _arm();
+    widget.celebration.addStatusListener(_reward);
+  }
+
+  void _arm() {
+    _end?.cancel();
+    _end = Timer(const Duration(milliseconds: 9600), () {
+      if (mounted) setState(_stop);
+    });
+  }
+
+  void _stop() {
+    _dancing = false;
+    _end?.cancel();
+    final player = _player;
+    _player = null;
+    if (player != null) {
+      unawaited(player.dispose().catchError((Object _) {}));
+    }
+  }
+
+  void _reward(AnimationStatus status) {
+    if (status == AnimationStatus.forward && mounted && _visible &&
+        !(MediaQuery.maybeDisableAnimationsOf(context) ?? false)) {
+      _play(false);
+    }
+  }
+
+  void _play(bool music) {
+    _stop();
+    setState(() {
+      _generation++;
+      _dancing = true;
+    });
+    _arm();
+    if (music && _canPlay && UiSound.enabled && UiSound._holds.isEmpty) {
+      HapticFeedback.selectionClick();
+      final player = _player = AudioPlayer();
+      unawaited(player.play(AssetSource('sounds/vimo_dance.mp3'),
+          ctx: UiSound._context, volume: .70).catchError((Object _) {}));
+    }
+  }
+
+  @override
+  void didUpdateWidget(_VoiceOrb oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.celebration != widget.celebration) {
+      oldWidget.celebration.removeStatusListener(_reward);
+      widget.celebration.addStatusListener(_reward);
+    }
+    if ((_player != null && !_canPlay) || widget.error ||
+        (_generation == 0 && (widget.listening || widget.speaking))) {
+      _stop();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted) return;
+    setState(() {
+      _visible = state == AppLifecycleState.resumed;
+      if (!_visible) _stop();
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    widget.celebration.removeStatusListener(_reward);
+    _stop();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final awake = phase != _VoicePhase.sleeping;
-    final size = error ? 98.0 : MediaQuery.sizeOf(context).height < 720 ? 132.0 : 184.0;
+    final awake = widget.phase != _VoicePhase.sleeping;
+    final size = widget.error ? 98.0 :
+        MediaQuery.sizeOf(context).height < 720 ? 132.0 : 184.0;
     final compact = DevicePerformance.fast;
-    final reduced = MediaQuery.disableAnimationsOf(context);
-    final active = awake && listening && !thinking && !speaking && !error;
-    final tone = error ? Ink.red : speaking ? const Color(0xff507354)
+    final reduced = (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ||
+        !_visible || !TickerMode.of(context);
+    final active = awake && widget.listening && !widget.thinking &&
+        !widget.speaking && !widget.error;
+    final tone = widget.error ? Ink.red : widget.speaking ? const Color(0xff507354)
         : active ? const Color(0xff7341b3) : Ink.deepPurple;
-    final icon = error ? CupertinoIcons.mic_slash_fill
-        : speaking ? CupertinoIcons.waveform
-        : thinking ? CupertinoIcons.ellipsis : CupertinoIcons.mic_fill;
-    return Semantics(
-      button: true,
-      label: speaking ? bi('Stop speaking', 'பேச்சை நிறுத்து')
-          : active ? bi('Listening. Tap to stop', 'கேட்கிறேன். நிறுத்தத் தட்டுங்க')
-          : bi('Talk to VIMO', 'VIMO-விடம் பேசுங்க'),
-      child: GestureDetector(
-        onTap: onTap,
-        behavior: HitTestBehavior.opaque,
-        child: SizedBox.square(
-          dimension: size + 12,
-          child: Stack(alignment: Alignment.center, children: [
-            RepaintBoundary(
+    final icon = widget.error ? CupertinoIcons.mic_slash_fill
+        : widget.speaking ? CupertinoIcons.waveform
+        : widget.thinking ? CupertinoIcons.ellipsis : CupertinoIcons.mic_fill;
+    final motion = !reduced && !widget.error && !UiSound._testing;
+    final play = motion && _dancing;
+    final still = Image.asset('assets/images/vimo_stand.webp',
+        fit: BoxFit.contain, excludeFromSemantics: true,
+        errorBuilder: (_, _, _) => Icon(icon, color: tone, size: 54));
+    Widget clip(String name) => Image.asset('assets/images/vimo_$name.webp',
+        key: ValueKey('$name-$_generation'), fit: BoxFit.contain,
+        excludeFromSemantics: true, filterQuality: FilterQuality.low,
+        errorBuilder: (_, _, _) => still);
+    final width = size / .90;
+    return SizedBox(
+      width: width + 16,
+      height: size + 12,
+      child: Stack(alignment: Alignment.center, children: [
+        Semantics(
+          button: true,
+          label: widget.speaking ? bi('Stop speaking', 'பேச்சை நிறுத்து')
+              : active ? bi('Listening. Tap to stop', 'கேட்கிறேன். நிறுத்தத் தட்டுங்க')
+              : bi('Talk to VIMO', 'VIMO-விடம் பேசுங்க'),
+          child: GestureDetector(
+            onTap: widget.onTap,
+            behavior: HitTestBehavior.opaque,
+            child: RepaintBoundary(
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(size * .32),
-                child: SizedBox.square(
-                  dimension: size,
-                  child: CustomPaint(
-                    foregroundPainter: compact || reduced || error ? null :
-                        _VimoExpression(animation, hearing, celebration, level,
-                            speaking, active, thinking),
-                    child: RepaintBoundary(
-                      child: Image.asset('assets/images/vimo_cuddle.webp',
-                        fit: BoxFit.contain,
-                        cacheWidth: compact ? 288 : 576,
-                        filterQuality: FilterQuality.low,
-                        excludeFromSemantics: true,
-                        errorBuilder: (_, _, _) => Icon(icon, color: tone, size: 54),
-                      ),
-                    ),
-                  ),
+                borderRadius: BorderRadius.circular(size * .19),
+                child: SizedBox(
+                  width: width, height: size,
+                  child: IgnorePointer(child: Stack(fit: StackFit.expand, children: [
+                    still,
+                    if (play)
+                      if (compact) clip('lite')
+                      else VimoDance(key: ValueKey(_generation), fallback: clip('lite'))
+                    else if (motion && !compact)
+                      clip(widget.speaking ? 'talk' : 'listen'),
+                    if (motion && !compact)
+                      CustomPaint(painter: _VoiceSignals(widget.animation,
+                          widget.hearing, widget.celebration, widget.level,
+                          widget.thinking, active)),
+                  ])),
                 ),
               ),
             ),
-            Positioned(
-              bottom: 0, right: size * .05,
-              child: AnimatedContainer(
-                duration: reduced ? Duration.zero : Motion.quick,
-                width: 38, height: 38,
-                decoration: BoxDecoration(
-                  color: tone, shape: BoxShape.circle,
-                  border: Border.all(width: 3, color: Ink.surface),
-                ),
-                child: Icon(icon, color: Colors.white, size: 18),
-              ),
-            ),
-          ]),
+          ),
         ),
-      ),
+        Positioned(
+          bottom: 0, right: 0,
+          child: GestureDetector(
+            onTap: widget.onTap,
+            excludeFromSemantics: true,
+            child: AnimatedContainer(
+              duration: reduced ? Duration.zero : Motion.quick,
+              width: 38, height: 38,
+              decoration: BoxDecoration(
+                color: tone, shape: BoxShape.circle,
+                border: Border.all(width: 3, color: Ink.surface),
+              ),
+              child: Icon(icon, color: Colors.white, size: 18),
+            ),
+          ),
+        ),
+        if (motion && _canPlay)
+          Positioned(
+            left: 0, bottom: 0,
+            child: IconButton.filled(
+              tooltip: bi('Replay VIMO with sound', 'இசையுடன் மீண்டும் ஆடு'),
+              icon: const Icon(Icons.music_note_rounded, size: 20),
+              color: Ink.deepPurple,
+              style: IconButton.styleFrom(backgroundColor: Ink.surface),
+              onPressed: () => _play(true),
+            ),
+          ),
+      ]),
     );
   }
 }
 
-class _VimoExpression extends CustomPainter {
+/// The input pulse and celebration use the display clock, independent of
+/// the decoder and the milk-entry UI.
+class _VoiceSignals extends CustomPainter {
   final Animation<double> clock, hearing, celebration;
   final ValueListenable<double> level;
-  final bool speaking, active, thinking;
-  _VimoExpression(this.clock, this.hearing, this.celebration, this.level,
-      this.speaking, this.active, this.thinking)
+  final bool thinking, active;
+  _VoiceSignals(this.clock, this.hearing, this.celebration,
+      this.level, this.thinking, this.active)
       : super(repaint: Listenable.merge([clock, hearing, celebration, level]));
 
   @override
   void paint(Canvas canvas, Size size) {
-    canvas.save();
-    canvas.scale(size.width / 1254);
+    final p = Paint()..color = const Color(0xff9757cd);
     final t = clock.value * math.pi * 2;
-    final beat = math.sin(math.pi * hearing.value);
-    if (speaking) {
-      // Syllable rhythm during TTS, not a phoneme decoder.
-      final jaw = (.43 + .34 * math.sin(8 * t) + .2 * math.sin(3 * t))
-          .clamp(.04, .98).toDouble();
-      _smile(canvas, jaw);
-    } else if (active) {
-      final energy = math.max(beat, (level.value / 9).clamp(0.0, 1.0));
-      for (var i = 0; i < 2; i++) {
-        final d = 54.0 + 36 * i + 8 * math.sin(t) + 20 * energy;
-        canvas.drawArc(Rect.fromCircle(center: const Offset(1000, 445), radius: d),
-            -.94, 1.12, false, Paint()
-              ..style = PaintingStyle.stroke
-              ..strokeCap = StrokeCap.round
-              ..strokeWidth = 10
-              ..color = const Color(0xff9151bd).withValues(alpha: .36 + .62 * energy));
-      }
-    }
     if (thinking) {
-      for (var i = 0; i < 3; i++) {
-        final wave = math.sin(t * 3 - i * .9);
-        canvas.drawCircle(Offset(808.0 + i * 50, 210 - 14 * wave),
-            13 + 4 * wave, Paint()..color = const Color(0xff8456ac));
+      for (int i = 0; i < 3; i++) {
+        canvas.drawCircle(Offset(size.width * .73 + 9 * i,
+            size.height * .24 + 2 * math.sin(t * 3 - i)), 2.7, p);
+      }
+    } else if (active) {
+      final a = math.max(math.sin(math.pi * hearing.value),
+          (level.value / 9).clamp(0.0, 1.0));
+      p
+        ..strokeWidth = 1.6
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round;
+      for (var i = 0; i < 2; i++) {
+        canvas.drawArc(Rect.fromCircle(center: Offset(
+            size.width * .77, size.height * .44),
+            radius: 10 + i * 4 + 4 * a), -2.25, 1.18, false, p);
       }
     }
-    final p = celebration.value;
-    if (p > 0 && p < 1) {
-      for (var i = 0; i < 3; i++) {
-        final u = (p - .115 * i) / .76;
-        if (u <= 0 || u >= 1) continue;
-        final ease = Curves.easeOutCubic.transform(u);
-        final x = 940 + (i - 1) * 130 * ease;
-        final y = 262 - (i == 1 ? 183 : 118) * ease;
-        canvas.save();
-        canvas.translate(x, y);
-        canvas.rotate((i - 1) * .28);
-        canvas.scale(math.sin(math.pi * u) * (i == 1 ? 1 : .72));
-        canvas.drawPath(_heart, Paint()..color = i == 1
-            ? const Color(0xff8846b1) : const Color(0xffe17caa));
-        canvas.restore();
-      }
+    final u = celebration.value;
+    if (u <= 0 || u >= 1) return;
+    p.style = PaintingStyle.fill;
+    for (int i = 0; i < 14; i++) {
+      final theta = math.pi * i / 7;
+      final o = Offset(size.width * .5, size.height * .53)
+          + Offset.fromDirection(theta, size.height * (.17 + .34 * Motion.settle.transform(u)));
+      p.color = [const Color(0xffec558a), const Color(0xffffb626),
+          const Color(0xff9862ed)][i % 3];
+      canvas.drawCircle(o, 2.9 * math.sin(math.pi * u), p);
     }
-    canvas.restore();
-  }
-
-  static final _heart = Path()
-    ..moveTo(0, 48)
-    ..cubicTo(-85, -5, -33, -65, 0, -26)
-    ..cubicTo(33, -65, 85, -5, 0, 48)
-    ..close();
-
-  static final _skin = Paint()..shader = const LinearGradient(
-    begin: Alignment.topCenter, end: Alignment.bottomCenter,
-    colors: [Color(0xffffba98), Color(0xffffb38e)],
-  ).createShader(const Rect.fromLTWH(520, 390, 90, 85));
-
-  void _smile(Canvas c, double open) {
-    // Re-draw the jaw, teeth and tongue in illustration coordinates.
-    c.drawRRect(RRect.fromRectAndRadius(const Rect.fromLTWH(524, 391, 84, 82),
-        const Radius.circular(14)), _skin);
-    c.save();
-    c.translate(566, 411);
-    c.rotate(-.35);
-    final depth = 12 + 45 * open;
-    final w = 32 + 9 * open;
-    final lip = Path()
-      ..moveTo(-w, 0)
-      ..quadraticBezierTo(0, 6, w, 0)
-      ..cubicTo(w - 6, depth * 1.32, -w + 6, depth * 1.32, -w, 0)
-      ..close();
-    c.drawPath(lip, Paint()..color = const Color(0xff8a2a38));
-    c.clipPath(lip);
-    c.drawOval(Rect.fromCenter(center: Offset(0, depth), width: 62, height: depth * .86),
-        Paint()..color = const Color(0xfff78085));
-    c.drawOval(const Rect.fromLTWH(-29, -7, 58, 17),
-        Paint()..color = const Color(0xfffff1e9));
-    c.restore();
   }
 
   @override
-  bool shouldRepaint(_VimoExpression old) => speaking != old.speaking ||
-      active != old.active || thinking != old.thinking || old.clock != clock ||
-      old.level != level || old.celebration != celebration || old.hearing != hearing;
+  bool shouldRepaint(_VoiceSignals old) =>
+      old.thinking != thinking || old.active != active || old.clock != clock ||
+      old.level != level || old.hearing != hearing || old.celebration != celebration;
 }
 
 /// Five bars under the orb that dance while VIMO hears or speaks, and rest

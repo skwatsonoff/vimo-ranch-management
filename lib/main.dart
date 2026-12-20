@@ -47,6 +47,7 @@ import 'package:latlong2/latlong.dart' as ll;
 import 'package:geolocator/geolocator.dart' as geo;
 import 'firebase_options.dart';
 import 'web_runtime.dart';
+import 'dance_native.dart' if (dart.library.js_interop) 'dance_web.dart';
 import 'sync_support.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter_tts/flutter_tts.dart';
