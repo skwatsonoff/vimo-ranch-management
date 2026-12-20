@@ -472,6 +472,12 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _recognizerWatch?.cancel();
     await _engine?.cancel();
   }
+  final _out = VoiceOut();
+  bool _replyBusy = false, _noVoice = false;
+  bool get _v2 => companionFlag('voiceOutV2') || companionFlag('vimoLivingMascot');
+  void _playbackChanged() {
+    if (mounted) setState(()=>_speaking = _out.status.value == SpeechStatus.playing);
+  }
   final FlutterTts _tts = FlutterTts();
   final ScrollController _scroll = ScrollController();
   late final AnimationController _breath = AnimationController(
@@ -607,6 +613,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     unawaited(refreshVoiceLessons());
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _out.status.addListener(_playbackChanged);
     _entries.addAll(_loadVoiceDraft());
     if (_entries.isNotEmpty) {
       _lines.add(
@@ -710,6 +717,9 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _level.dispose();
     _breath.dispose();
     _hear.dispose();
+    _out.status.removeListener(_playbackChanged);
+    _out.cancel();
+    _out.status.dispose();
     _celebrate.dispose();
     _scroll.dispose();
     for (final c in _litreFields.values) {
@@ -758,6 +768,9 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       _sleep?.cancel();
       _settle?.cancel();
       _quietly(_cancelEar);
+      _out.cancel();
+      _replyBusy = false;
+      _speechEpoch++;
       _quietly(_tts.stop);
     }
   }
@@ -1046,6 +1059,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     // Gemini hearing depends on this person's choice in Drive: read it first.
     if (VoiceDriveState.lastSync == null) await refreshVoiceLessons();
     if (!mounted) return;
+    if (_v2) unawaited(VoiceBank.warm(()=>mounted && _foreground && !_report));
     final ready = await _capture!.initialize();
     if (!mounted) return;
     setState(() {
@@ -1079,6 +1093,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _offTopic = 0;
     _consumed = '';
     _quickChecked = '';
+    if (_v2) primeWebVoice(companionFlag('silentReplies',true),false);
     controller.startFromTap();
     VoiceDiagnostics.log('capture_tap', {'need': need});
     setState(() {
@@ -1116,6 +1131,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _restart?.cancel();
     _settle?.cancel();
     _sleep?.cancel();
+    _out.cancel();
+    _replyBusy = false;
     _quietly(_tts.stop);
     _speechEpoch++;
     _speech = Future.value();
@@ -1184,7 +1201,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   }
 
   Future<void> _listen() async {
-    if (!mounted || !_foreground || !_running || _report || _speaking || _geminiBusy) return;
+    if (!mounted || !_foreground || !_running || _report || _speaking || _replyBusy || _geminiBusy) return;
     if (_starting) {
       _scheduleListen();
       return;
@@ -1354,7 +1371,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   }
 
   void _onResult(VoiceHeard result) {
-    if (!mounted || !_foreground || !_running || _speaking || _report) return;
+    if (!mounted || !_foreground || !_running || _speaking || _replyBusy || _report) return;
     final words = result.text.trim();
     if (words.isEmpty || words == _consumed) return;
     final engine = _engine;
@@ -1480,9 +1497,65 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       if (!mounted || epoch != _speechEpoch) return;
       if (_tamilReplies && _tamilSpeaker == null) await _chooseSpeaker();
       if (!mounted || epoch != _speechEpoch || !_foreground) return;
+      if (_v2) {
+        await _replyV2(say);
+        return;
+      }
       final tamil = _tamilReplies && _tamilVoice;
       await _speakNow(tamil ? say.ta : spoken, tamil ? 'ta-IN' : language);
     });
+  }
+
+  Future<void> _replyV2(_Say say) async {
+    if (!_running) {
+      if (_finishAfterSpeech) { _finishAfterSpeech=false; _openReport(); }
+      return;
+    }
+    final epoch = _speechEpoch;
+    bool active() => mounted && _foreground && _running && !_report && epoch==_speechEpoch;
+    _replyBusy=true;
+    _restart?.cancel();
+    try {
+      await _cancelEar().timeout(const Duration(seconds:1));
+      if (!active()) return;
+      final line = _tamilReplies ? say.ta : say.en;
+      Uint8List? clip;
+      if (_tamilReplies && kIsWeb && _capture != null) {
+        try { clip=await VoiceBank.read(line).timeout(const Duration(milliseconds:100)); }
+        catch (_) { /* local cache unavailable */ }
+      }
+      if (!active()) return;
+      void stop() { if (kIsWeb) { cancelWebVoice(); } else { _quietly(_tts.stop); } }
+      var ok = false;
+      if (clip!=null) {
+        final wav=clip;
+        ok=await _out.say(line,(start)=>webReply(line,'ta-IN','',wav,start,false),stop,audio:wav);
+      }
+      if (!ok && active()) {
+        ok=await _out.say(line,(start)=>_out.system(_tts,line,_tamilReplies?'ta-IN':'en-IN',
+            _tamilReplies?_tamilSpeaker:null,start),stop);
+      }
+      if (!ok && active() && _tamilReplies && companionFlag('englishTanglish')) {
+        ok=await _out.say(say.tanglish,(start)=>_out.system(_tts,say.tanglish,'en-IN',null,start),stop);
+      }
+      if (!ok && active() && !_noVoice) {
+        _noVoice=true;
+        _line(_LineKind.note,'குரல் கிடைக்கவில்லை — எழுத்தில் காட்டுகிறேன்');
+      }
+    } catch (_) {
+      if (active()) _out.cancel();
+    } finally {
+      await Future<void>.delayed(const Duration(milliseconds:250));
+      if (active()) {
+        _replyBusy=false;
+        if (_finishAfterSpeech) {
+          _finishAfterSpeech=false;
+          _openReport();
+        } else {
+          _scheduleListen(Duration.zero);
+        }
+      }
+    }
   }
 
   Future<void> _speakNow(String text, String language) async {
@@ -2810,6 +2883,15 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       } else {
         _start();
       }
+      return;
+    }
+    if (_v2 && _replyBusy) {
+      _speechEpoch++;
+      _speech=Future.value();
+      _out.cancel();
+      _replyBusy=false;
+      _finishAfterSpeech=false;
+      _scheduleListen(Duration.zero);
       return;
     }
     if (_speaking) {

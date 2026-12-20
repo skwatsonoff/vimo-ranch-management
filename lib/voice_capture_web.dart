@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:js_interop';
+import 'dart:typed_data';
 
 import 'voice_capture.dart';
 
@@ -228,4 +229,21 @@ Future<int> removeLegacyEarCaches() async {
   } catch (_) {
     return 0;
   }
+}
+
+@JS('vimoMic.primeVoice')
+external void primeWebVoice(bool speaker, bool preview);
+@JS('vimoMic.stopClip')
+external void cancelWebVoice();
+@JS('vimoMic.closePreview')
+external void closePreview();
+@JS('vimoMic.playClip')
+external JSPromise<JSString> _playReply(String text, String language,
+    String voice, JSUint8Array bytes, JSFunction started, bool preview);
+
+Future<String> webReply(String text, String language, String voice,
+    List<int> bytes, void Function(int) started, bool preview) async {
+  final result = await _playReply(text, language, voice,
+      Uint8List.fromList(bytes).toJS, ((JSNumber ms) => started(ms.toDartInt)).toJS, preview).toDart;
+  return result.toDart;
 }

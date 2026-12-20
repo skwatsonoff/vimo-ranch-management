@@ -6,3 +6,9 @@ CaptureBackend? webCaptureBackend() => null;
 /// Legacy downloaded speech models in this browser (none away from it).
 Future<List<String>> legacyEarCaches() async => const [];
 Future<int> removeLegacyEarCaches() async => 0;
+
+void primeWebVoice(bool speaker, bool preview) {}
+void cancelWebVoice() {}
+void closePreview() {}
+Future<String> webReply(String text, String language, String voice,
+    List<int> bytes, void Function(int) started, bool preview) async => 'failed';

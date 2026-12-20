@@ -62,6 +62,8 @@ class VoiceDriveState {
 
   /// The bridge allows live words while speaking (GEMINI_LIVE_ENABLED).
   static bool liveSwitch = false;
+  static bool ttsSwitch = false;
+  static String ttsVoice = '';
   static int aliasVersion = 0;
   static int examplesSent = 0;
   static int samplesSent = 0;
@@ -81,6 +83,8 @@ class VoiceDriveState {
   static Set<String> conflicts = const {};
 
   static void reset() {
+    ttsSwitch = false;
+    ttsVoice = '';
     connected = textConsent = voiceConsent = geminiOptIn = geminiVoiceOptIn = geminiSwitch = liveSwitch = false;
     aliasVersion = examplesSent = examplesSkipped = samplesSent = 0;
     learnedExamples = learnedSamples = 0;
@@ -114,6 +118,8 @@ class _VoiceBridge {
     Map<String, Object?> fields = const {},
     Duration timeout = const Duration(seconds: 18),
   ]) async {
+    const ai = {'live','hear','milk','voiceLine','voiceLines'};
+    if (ai.contains(op) && _quotaBlocked) throw StateError('quota');
     final ranch = ranchId();
     final uid = signedInUid;
     final token = await _firebaseIdToken();
@@ -136,6 +142,9 @@ class _VoiceBridge {
     final payload = asMap(jsonDecode(utf8.decode(result.bodyBytes)));
     // A different person or ranch since the call started: drop the answer.
     if (signedInUid != uid || ranchId() != ranch) throw StateError('session');
+    if (payload['error'] == 'quota' && ai.contains(op)) {
+      await setSetting(accountSetting('voiceQuotaDay'), _voiceDay);
+    }
     if (payload['error'] != null) throw StateError(txt(payload, 'error', 'error'));
     return payload;
   }
@@ -150,6 +159,8 @@ class _VoiceBridge {
     VoiceDriveState.geminiOptIn = consent['gemini'] == true;
     VoiceDriveState.geminiVoiceOptIn = consent['geminiVoice'] == true;
     VoiceDriveState.geminiSwitch = status['geminiSwitch'] == true;
+    VoiceDriveState.ttsSwitch = status['ttsSwitch'] == true;
+    VoiceDriveState.ttsVoice = txt(status,'ttsVoice');
     VoiceDriveState.liveSwitch = status['liveSwitch'] == true;
     final learned = asMap(status['learned']);
     VoiceDriveState.learnedExamples = toInt(learned['examples']);

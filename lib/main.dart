@@ -104,6 +104,7 @@ part 'shop_reviews.dart';
 part 'shop_social.dart';
 part 'vendor_walkin_fridge.dart';
 part 'voice_milk.dart';
+part 'voice_out.dart';
 part 'milk_entry.dart';
 part 'voice_learning.dart';
 part 'voice_bridge.dart';
@@ -20106,6 +20107,10 @@ class AppSettingsScreen extends StatelessWidget {
                   label: 'Preferences',
                   onTap: () => push(context, const PreferencesScreen()),
                 ),
+                if (workspaceEnabled('Ranch') && canManageRanch)
+                  _ActionRow(icon: Icons.auto_awesome,
+                    label: 'VIMO • சோதனை',
+                    onTap: () => push(context, const CompanionSettings())),
                 // Every family member who records milk turns VIMO AI on for
                 // their own voice here.
                 if (workspaceEnabled('Ranch') && canRecordEntries)

@@ -150,6 +150,7 @@
 
   // Releases every audio resource. Safe to call many times.
   function release() {
+    stopClip();
     clearInterval(healthTimer);
     healthTimer = null;
     lastMeter = -100;
@@ -848,7 +849,95 @@
     });
   }
 
+  // A reply has exactly one owner. Neither a successful API return nor a
+  // scheduled buffer is proof that playback has started.
+  let cancelReply = null, auditionContext = null, tamilNames = [];
+  function stopClip() { if (cancelReply) cancelReply(); }
+  function voices() {
+    try { return window.speechSynthesis.getVoices().filter(v => /^ta([-_]|$)/i.test(v.lang)); }
+    catch (_) { return []; }
+  }
+  function primeVoice(silentMode, preview) {
+    if (preview && (!auditionContext || auditionContext.state === 'closed')) {
+      try { auditionContext = new (window.AudioContext || window.webkitAudioContext)(); } catch (_) {}
+    }
+    if (preview && auditionContext) auditionContext.resume().catch(()=>{});
+    try { if (navigator.audioSession && !stream) navigator.audioSession.type = silentMode ? 'playback' : 'auto'; } catch (_) {}
+    const synth = window.speechSynthesis;
+    if (!synth || cancelReply) return;
+    const update = () => { tamilNames=voices().map(v=>v.name); };
+    update();
+    if (!tamilNames.length && synth.addEventListener) synth.addEventListener('voiceschanged',update,{once:true});
+    try {
+      const u = new SpeechSynthesisUtterance(' ');
+      u.volume = 0;
+      synth.speak(u);
+    } catch (_) {}
+  }
+  function playReply(text, lang, preferred, bytes, started, preview) {
+    stopClip();
+    const ctx = preview ? auditionContext : context;
+    return new Promise(resolve=>{
+      let done=false, playing=false, src, timer, probe, system=false;
+      const end = result => {
+        if (done) return;
+        done=true; clearTimeout(timer); clearInterval(probe);
+        cancelReply=null;
+        if (src) { src.onended=null; try { src.stop(); src.disconnect(); } catch (_) {} }
+        if (system && result!=='ended') { try { window.speechSynthesis.cancel(); } catch (_) {} }
+        resolve(result==='ended' && !playing ? 'failed' : result);
+      };
+      cancelReply=()=>end('cancelled');
+      const start = ms => {
+        if (done || playing) return;
+        playing=true;clearTimeout(timer);
+        timer=setTimeout(()=>end('failed'),Math.max(12000,ms+1500));
+        started(ms);
+      };
+      timer=setTimeout(()=>end('failed'),1200);
+      if (bytes && bytes.length) {
+        if (!ctx || ctx.state!=='running') return end('failed');
+        ctx.decodeAudioData(bytes.slice().buffer).then(audio=>{
+          if (done) return;
+          if (ctx.state!=='running' || !audio.duration ||
+              !audio.getChannelData(0).some(x=>Math.abs(x)>.005)) return end('failed');
+          const gain=ctx.createGain(), analyser=ctx.createAnalyser();
+          src=ctx.createBufferSource(); src.buffer=audio;
+          src.connect(gain);gain.connect(analyser);analyser.connect(ctx.destination);
+          const at=ctx.currentTime+.05;
+          src.onended=()=>end('ended');
+          src.start(at);
+          probe=setInterval(()=>{
+            if(ctx.state!=='running') return end('failed');
+            if(ctx.currentTime>=at){clearInterval(probe);start(Math.round(1000*audio.duration));}
+          },8);
+        }).catch(()=>end('failed'));
+        return;
+      }
+      try {
+        const synth=window.speechSynthesis;
+        if (!synth || !text) return end('failed');
+        const u=new SpeechSynthesisUtterance(text);
+        if (lang==='ta-IN') {
+          const list=voices();
+          const v=list.find(v=>v.name===preferred) || list.find(v=>/^ta[-_]IN$/i.test(v.lang)) || list[0];
+          if(!v) return end('failed');
+          u.voice=v;
+        }
+        u.lang=lang;u.rate=.96;
+        u.onstart=()=>start(0);u.onend=()=>end('ended');u.onerror=()=>end('failed');
+        system=true;synth.cancel();synth.speak(u);
+      } catch (_) {end('failed');}
+    });
+  }
+  function closePreview() {
+    stopClip();
+    if (auditionContext) auditionContext.close().catch(()=>{});
+    auditionContext=null;
+  }
+
   window.vimoMic = {
+    primeVoice, playClip: playReply, stopClip, closePreview,
     capabilities() { return JSON.stringify(capabilities()); },
     phase() { return phase; },
     generation() { return gen; },
