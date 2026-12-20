@@ -35,8 +35,9 @@ class UiSound {
 
   static const String settingKey = 'uiSounds';
 
-  /// Respect the saved sound preference as well as the audio session.
-  static bool get enabled => settingValue(settingKey, true) != false;
+  /// Sounds follow the phone: the ringer / Silent switch and its volume
+  /// decide, not a switch inside VIMO.
+  static bool get enabled => true;
 
   static final Map<UiSoundKind, AudioPool> _pools = {};
   static final Set<Object> _holds = {};
