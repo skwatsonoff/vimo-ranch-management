@@ -3379,7 +3379,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       children: [
         const SizedBox(height: Space.s12),
         if (_living) ...[
-          LivingRigRenderer(state:_projected,tier:_tier,events:_events,meter:_level,
+          LivingRigRenderer(state:_projected,tier:_tier,events:_events,meter:_level,lips:_out.lips,
             onTap:_tapOrb,height:MediaQuery.sizeOf(context).height<720?132:184),
           const Text('சோதனை ஓவியம்',style:TextStyle(fontSize:10)),
         ] else _VoiceOrb(

@@ -4,6 +4,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import '../voice_session.dart';
 import 'rig_model.dart';
+import 'lip_sync.dart';
 import 'rig_evaluator.dart';
 import 'mascot_director.dart';
 import 'motion_layers.dart';
@@ -13,8 +14,9 @@ import 'mascot_renderer.dart';
 
 class LivingRigRenderer extends StatefulWidget implements MascotRenderer {
   const LivingRigRenderer({super.key,required this.state,required this.tier,
-    this.onTap,this.meter,this.events,this.measure,this.tilt=0,this.height=184});
+    this.onTap,this.lips,this.meter,this.events,this.measure,this.tilt=0,this.height=184});
   final VoiceState state;
+  final LipSync? lips;
   final RenderTier tier;
   final VoidCallback? onTap;
   final ValueNotifier<double>? meter;
@@ -72,6 +74,7 @@ class _LivingRigState extends State<LivingRigRenderer> with SingleTickerProvider
   void didUpdateWidget(LivingRigRenderer oldWidget){
     super.didUpdateWidget(oldWidget);
     director.update(widget.state);
+    if(widget.state!=VoiceState.speaking){pose.jaw=pose.rounded=0;}
     if(widget.tier!=oldWidget.tier)_load();
     if(oldWidget.events!=widget.events){
       oldWidget.events?.removeListener(_event);
@@ -102,6 +105,14 @@ class _LivingRigState extends State<LivingRigRenderer> with SingleTickerProvider
         director.gesture==null && delta<32000)return;
     last=elapsed.inMicroseconds;
     widget.measure?.call(delta/1000);
+    final lips=widget.lips;
+    if(lips!=null && lips.playing && widget.state==VoiceState.speaking){
+      lips.sample(lips.clock.elapsedMilliseconds);
+      pose.jaw=lips.jaw;
+      pose.rounded=lips.round;
+    }else{
+      pose.jaw=pose.rounded=0;
+    }
     pose.tiltAdjust=widget.tilt;
     pose.advance(director,widget.tier,(delta/1000000).clamp(0,.05),
         (widget.meter?.value??0)/10,reduced);

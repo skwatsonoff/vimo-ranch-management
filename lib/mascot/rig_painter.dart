@@ -30,6 +30,21 @@ class RigPainter extends CustomPainter {
         textureCoordinates:mesh.uv,indices:mesh.triangles);
     canvas.drawVertices(geometry,BlendMode.srcOver,texture);
     geometry.dispose();
+    if(pose.jaw>.05){
+      canvas.save();
+      canvas.translate(evaluator.mouthX,evaluator.mouthY);
+      canvas.rotate(pose.head-.17);
+      final w=65*(1-.46*pose.rounded),h=pose.jaw*37;
+      ink.color=const Color(0xff762738);
+      canvas.drawOval(Rect.fromCenter(center:Offset.zero,width:w,height:h),ink);
+      if(h>10){
+        ink.color=const Color(0xfff98991);
+        canvas.drawOval(Rect.fromCenter(center:Offset(0,h*.23),width:w*.57,height:h*.4),ink);
+        ink.color=const Color(0xfffff7e9);
+        canvas.drawOval(Rect.fromCenter(center:Offset(0,-h*.28),width:w*.6,height:h*.22),ink);
+      }
+      canvas.restore();
+    }
     canvas.restore();
   }
   @override

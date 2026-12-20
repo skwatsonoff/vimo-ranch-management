@@ -4,6 +4,7 @@ import 'motion_layers.dart';
 
 class RigEvaluator {
   final RigModel model;
+  double mouthX=0,mouthY=0;
   final RigBuffers mesh;
   RigEvaluator(this.model):mesh=RigBuffers(model);
   void evaluate(MotionLayers p){
@@ -61,6 +62,10 @@ class RigEvaluator {
         }else{x-=103*p.nuzzle*weight;}
         mesh.xy[k]=x;
         mesh.xy[k+1]=y-math.max(0,lift);
+        if(id==Part.mouth && i==count~/2){
+          mouthX=x;
+          mouthY=mesh.xy[k+1];
+        }
       }
     }
   }

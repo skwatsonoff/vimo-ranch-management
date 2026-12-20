@@ -67,6 +67,7 @@ enum SpeechStatus { idle, preparing, playing, failed }
 class VoiceOut {
   final status = ValueNotifier(SpeechStatus.idle);
   final clock = Stopwatch();
+  final lips = LipSync();
   String spoken = '';
   int durationMs = 0;
   Uint8List? pcm;
@@ -75,6 +76,7 @@ class VoiceOut {
   void cancel() {
     _epoch++;
     clock.stop();
+    lips.stop();
     status.value = SpeechStatus.idle;
     pcm = null;
     _halt?.call();
@@ -84,6 +86,7 @@ class VoiceOut {
   Future<bool> say(String text, Future<String> Function(void Function(int)) play,
       VoidCallback stop, {Uint8List? audio}) async {
     final epoch = ++_epoch;
+    lips.prepare(text,audio);
     status.value = SpeechStatus.preparing;
     _halt = stop;
     var started = false;
@@ -96,6 +99,7 @@ class VoiceOut {
         durationMs = ms;
         pcm = audio;
         clock..reset()..start();
+        lips.start();
         status.value = SpeechStatus.playing;
         VoiceDiagnostics.log('tts_started', {'tier': ms > 0 ? 'clip' : 'approximate'});
       }).timeout(const Duration(seconds: 20));
@@ -105,6 +109,7 @@ class VoiceOut {
     }
     if (epoch != _epoch) return false;
     clock.stop();
+    lips.stop();
     _halt = null;
     pcm = null;
     status.value = success ? SpeechStatus.idle : SpeechStatus.failed;

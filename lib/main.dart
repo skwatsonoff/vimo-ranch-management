@@ -61,6 +61,7 @@ import 'voice_understanding.dart';
 import 'voice_engine.dart';
 import 'mascot/living_rig_renderer.dart';
 import 'mascot/rig_model.dart';
+import 'mascot/lip_sync.dart';
 import 'voice_session.dart';
 import 'voice_capture.dart';
 import 'voice_capture_platform.dart';
