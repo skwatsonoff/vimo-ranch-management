@@ -81,6 +81,8 @@ class WebCaptureBackend implements CaptureBackend {
         case 'speech':
           if (m['on'] == true) {
             _events.add(CapturePhaseEvent(gen, 'speech-start'));
+          } else {
+            _events.add(CapturePhaseEvent(gen,'speech-end'));
           }
         case 'level':
           _events.add(CaptureLevelEvent(gen, (m['level'] as num).toDouble()));

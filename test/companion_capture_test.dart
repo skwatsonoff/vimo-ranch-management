@@ -1,5 +1,5 @@
 import 'dart:typed_data';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ranch_management/main.dart' show LiveTranscriptView;
 import 'package:ranch_management/voice_capture.dart';
@@ -43,7 +43,7 @@ void main(){
   for (final width in [320,390,430]){
     testWidgets('Tamil transcript tail and stable height $width',(tester) async {
       Future<void> draw(String text,bool done) async {
-        await tester.pumpWidget(MaterialApp(home:Scaffold(body:SizedBox(width:width.toDouble(),
+        await tester.pumpWidget(Directionality(textDirection:TextDirection.ltr,child:MediaQuery(data:const MediaQueryData(),child:SizedBox(width:width.toDouble(),
           child:LiveTranscriptView(words:text,finalWords:done,mode:'நேரலை எழுத்து')))));
         await tester.pumpAndSettle();
       }

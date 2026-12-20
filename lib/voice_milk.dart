@@ -472,9 +472,37 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _recognizerWatch?.cancel();
     await _engine?.cancel();
   }
+  final _events=ValueNotifier<VoiceEventKind?>(null);
+  bool _saveFailed=false,_hearing=false;
+  bool get _living => companionFlag('vimoLivingMascot') &&
+      (kDebugMode || (canManageRanch && companionFlag('mascotLab')));
+  RenderTier get _tier => DevicePerformance.fast ? RenderTier.low :
+      MediaQuery.devicePixelRatioOf(context)>=2.5 ? RenderTier.high : RenderTier.mid;
+  void _signal(VoiceEventKind event){
+    if(!_living || !mounted)return;
+    _events.value=null;
+    _events.value=event;
+  }
+  VoiceState get _projected {
+    final controller=_capture?.controller;
+    return VoiceSession.project(
+      hidden:!_foreground,interrupted:controller?.phase==CapturePhase.interrupted,
+      quota:_captureNeed=='capture-quota',offline:_captureNeed=='capture-offline',
+      error:_micError!=null || (_captureNeed?.startsWith('capture-')??false),
+      playing:_out.status.value==SpeechStatus.playing,
+      connecting:controller?.phase==CapturePhase.connecting||_connectingMic,
+      needsTap:_captureNeed!=null,softIdle:_resting,
+      thinking:_geminiBusy, processing:_thinking,
+      receiving:_partial.isNotEmpty, hearing:_hearing,
+      asking:_phase==_VoicePhase.askCow || _phase==_VoicePhase.askLitres,
+      confirming:_phase==_VoicePhase.confirmAdd || _phase==_VoicePhase.confirmUndo,
+      ready:controller==null?_listeningNow:controller.phase==CapturePhase.listening,
+      running:_running,
+    ).state;
+  }
   final _out = VoiceOut();
   bool _replyBusy = false, _noVoice = false;
-  bool get _v2 => companionFlag('voiceOutV2') || companionFlag('vimoLivingMascot');
+  bool get _v2 => companionFlag('voiceOutV2') || _living;
   void _playbackChanged() {
     if (mounted) setState(()=>_speaking = _out.status.value == SpeechStatus.playing);
   }
@@ -572,6 +600,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   }
   void _onset() {
     if(!mounted || !_foreground || !_running)return;
+    setState(()=>_hearing=true);
     _listenStartedAt=DateTime.now();
     _firstWordsLogged=false;
     if (_resting) {
@@ -582,7 +611,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   }
   bool _softPause(){
     if (!_soft || _resting || _capture==null || !_running || _replyBusy ||
-        _speaking || _thinking || _geminiBusy || !captureSoftSleep(true)) return false;
+        _speaking || _thinking || _geminiBusy || !captureSoftSleep(true)) { return false; }
     _sleep?.cancel();
     _offTopic=0;
     _capture!.controller.endSpeaking();
@@ -760,6 +789,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _out.status.removeListener(_playbackChanged);
     _out.cancel();
     _out.status.dispose();
+    _events.dispose();
     _celebrate.dispose();
     _scroll.dispose();
     for (final c in _litreFields.values) {
@@ -1091,7 +1121,14 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         }
       }));
       _engineSubs.add(controller.activity.listen((_) => _onset()));
-      _engineSubs.add(controller.missed.listen((_) => _onMissed()));
+      _engineSubs.add(controller.missed.listen((_){
+        if(mounted)setState(()=>_hearing=false);
+        _onMissed();
+      }));
+      _engineSubs.add(controller.backend.events.listen((e){
+        if(mounted && e is CapturePhaseEvent && e.phase=='speech-end' &&
+            controller.isCurrent(e.generation))setState(()=>_hearing=false);
+      }));
     }
     // The Tamil speaking voice is separate: failing to find one leaves
     // text replies and the microphone working.
@@ -1469,6 +1506,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     // A full entry in the words so far (a sure cow and one amount): end
     // the sentence after a shorter pause. Anything else keeps the normal
     // pause, so people who stop to think are not cut off.
+    if (controller.onDemand) return;
     if (words == _quickChecked || _phase == _VoicePhase.sleeping) return;
     _quickChecked = words;
     try {
@@ -1493,6 +1531,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     if (!mounted || !_foreground || !_running || _report || _speaking || alternatives.isEmpty) return;
     final words = alternatives.first.trim();
     if (words.isEmpty || words == _consumed) return;
+    _hearing=false;
     _consumed = words;
     setState(() { _partial=''; _showWords(words,done:true); });
     final now = DateTime.now();
@@ -1746,6 +1785,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   void _noteOffTopic() {
     if (_capture == null || !_running) return;
+    _signal(VoiceEventKind.offTopic);
     _offTopic++;
     VoiceDiagnostics.log('off_topic', {'count': _offTopic});
     if (_offTopic >= _offTopicLimit && !_softPause()) _pauseCapture('paused-offtopic');
@@ -2333,6 +2373,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   /// Milk to a person is a sale: voice mode records milking only.
   void _sayNotSale() {
+    _signal(VoiceEventKind.saleRejected);
     _pending = null;
     setState(() => _phase = _VoicePhase.awake);
     _say(
@@ -2552,6 +2593,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       milkSessionForTime(DateTime.now()),
       todayDate(),
     );
+    if (already>0 || recorded>0) _signal(VoiceEventKind.duplicateWarned);
     if (already > 0) {
       final m = _litreWord(already);
       _say(
@@ -2624,8 +2666,9 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     }
     HapticFeedback.lightImpact();
     if (!(MediaQuery.maybeDisableAnimationsOf(context) ?? false)) {
-      _celebrate.forward(from: 0);
+      if (!_living) _celebrate.forward(from: 0);
     }
+    _signal(VoiceEventKind.entryDrafted);
     UiSound.play(DevicePerformance.fast ? UiSoundKind.success : UiSoundKind.calfBell);
     _line(_LineKind.entry, '', entryId: entry.id);
     VoiceDiagnostics.log('entry_added', {
@@ -2672,6 +2715,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   void _undo() {
     if (_entries.isEmpty) return;
     final removed = _entries.removeLast();
+    _signal(VoiceEventKind.entryUndone);
     VoiceDiagnostics.log('entry_removed', {
       'cow': removed.cow,
       'liters': removed.litres,
@@ -3062,7 +3106,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       );
       return;
     }
-    setState(() => _saving = true);
+    setState(() { _saving=true;_saveFailed=false; });
     try {
       final missing = _entries
           .where(
@@ -3088,6 +3132,16 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       // Only after the existing milk write succeeded: learn from it.
       _learnFromSaved(saved);
       if (!mounted) return;
+      if(_living && count>0) {
+        final overlay=Overlay.maybeOf(context,rootOverlay:true);
+        final tier=_tier;
+        if(overlay!=null){
+          final entry=OverlayEntry(builder:(_)=>Positioned(top:64,left:0,right:0,
+            child:IgnorePointer(child:LivingRigRenderer(state:VoiceState.saved,tier:tier))));
+          overlay.insert(entry);
+          Timer(const Duration(milliseconds:2800),(){entry.remove();entry.dispose();});
+        }
+      }
       final messenger = ScaffoldMessenger.maybeOf(context);
       Navigator.of(context).pop();
       if (messenger != null) {
@@ -3103,7 +3157,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       }
     } catch (_) {
       if (mounted) {
-        setState(() => _saving = false);
+        setState(() { _saving=false; _saveFailed=true; });
         snack(
           context,
           bi(
@@ -3324,7 +3378,11 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       key: const ValueKey('live'),
       children: [
         const SizedBox(height: Space.s12),
-        _VoiceOrb(
+        if (_living) ...[
+          LivingRigRenderer(state:_projected,tier:_tier,events:_events,meter:_level,
+            onTap:_tapOrb,height:MediaQuery.sizeOf(context).height<720?132:184),
+          const Text('சோதனை ஓவியம்',style:TextStyle(fontSize:10)),
+        ] else _VoiceOrb(
           animation: _breath,
           celebration: _celebrate,
           replay: _captureNeed != null && !_running,
@@ -3734,6 +3792,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     return Column(
       key: const ValueKey('report'),
       children: [
+        if (_living) LivingRigRenderer(height:96,tier:_tier,state:_saveFailed
+          ?VoiceState.saveFailed:_saving?VoiceState.saving:VoiceState.report),
         Expanded(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(

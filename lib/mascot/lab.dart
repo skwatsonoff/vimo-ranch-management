@@ -1,9 +1,4 @@
-import 'dart:async';
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import '../voice_session.dart';
-import 'living_rig_renderer.dart';
-import 'rig_model.dart';
+part of '../main.dart';
 
 class MascotLabScreen extends StatefulWidget {
   const MascotLabScreen({super.key});
