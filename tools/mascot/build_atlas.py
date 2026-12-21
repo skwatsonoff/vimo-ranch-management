@@ -102,4 +102,5 @@ for tier,size,scale,maxbytes in [('high',2048,1,900000),('mid',1536,.82,550000),
     print(tier,path.stat().st_size,scale)
     assert path.stat().st_size<=maxbytes
     model['tiers'][tier]=parts
+(out/'rig').mkdir(parents=True, exist_ok=True)
 (out/'rig'/'vimo_pair.rig.json').write_text(json.dumps(model,indent=1)+'\n')

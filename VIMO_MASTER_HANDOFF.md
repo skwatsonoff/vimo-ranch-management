@@ -1860,3 +1860,14 @@ git push
 ````
 
 </details>
+
+## Living companion · 21 December 2026
+
+Review branch astra/vimo-living-companion from 0f5cc4d. No production release or Apps Script deployment. Preserve existing data, access boundaries, consent and billing-off checks. The living renderer and V2 speech are gated. The 15-part standing drawing is a placeholder awaiting identity and motion review. Do not make it the default, call it a 4K master or promise a frame rate. The code keeps the legacy mascot for rollback. TTS requires a separate owner-controlled Apps Script update and a voice audition. The actual clip bank, device audio checks and owner approval are outstanding.
+
+- [Tamil owner guide](docs/VIMO_COMPANION_OWNER_GUIDE_TAMIL.md)
+- [Baseline](docs/VIMO_COMPANION_BASELINE.md)
+- [Engineering notes](docs/VIMO_COMPANION_ARCHITECTURE.md)
+- [Verification matrix](docs/VIMO_COMPANION_TEST_REPORT.md)
+- [Rollback](docs/VIMO_COMPANION_ROLLBACK.md)
+- [Art review requests](design/mascot/ART_REQUEST.md)
