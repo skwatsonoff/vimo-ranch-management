@@ -94,7 +94,7 @@ class _LivingRigState extends State<LivingRigRenderer> with SingleTickerProvider
   @override
   void didChangeDependencies(){
     super.didChangeDependencies();
-    visible=TickerMode.of(context);
+    visible=TickerMode.valuesOf(context).enabled;
     reduced=MediaQuery.maybeDisableAnimationsOf(context)??false;
     _refresh();
   }
@@ -125,7 +125,7 @@ class _LivingRigState extends State<LivingRigRenderer> with SingleTickerProvider
       }
     }
     if(tier==RenderTier.low && priority(director.state)>2 &&
-        director.gesture==null && delta<32000)return;
+        director.gesture==null && delta<32000){return;}
     last=elapsed.inMicroseconds;
     widget.measure?.call(delta/1000);
     final lips=widget.lips;

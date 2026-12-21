@@ -715,6 +715,26 @@ check('TTS bridge matches Flutter catalogue and public audition text',()=>{
   w.member.role='Admin';w.cache={};
   assert.equal(w.post({...lineRequest,id:'line14',audition:'Sulafat'}).voice,'Sulafat');
 });
+check('TTS slots resolve a real ranch cow using caller access, bound quarters and reject text',()=>{
+  const w=voiceWorld();
+  const fetch=w.runtime.UrlFetchApp.fetch;
+  w.runtime.UrlFetchApp.fetch=(url,opt)=>{
+    if(url.endsWith('/ranches/ranch_1/animals/C1')){
+      assert.ok(opt.headers.Authorization.startsWith('Bearer '));
+      return {getResponseCode:()=>200,getContentText:()=>JSON.stringify({fields:{
+        type:{stringValue:'cow'},nameTamil:{stringValue:'கண்மணி'}}})};
+    }
+    return fetch(url,opt);
+  };
+  const line={...lineRequest,id:'drafted',cowId:'C1',quarters:22};
+  for(const bad of [{quarters:161},{quarters:2.5},{cowId:'../other'},{text:'custom'},{cowId:'C2'}]){
+    assert.equal(w.post({...line,...bad}).error,'input');
+  }
+  assert.equal(w.synth,0);
+  assert.equal(w.post(line).hash,w.runtime.sha256Hex('கண்மணிக்கு 5.5 லிட்டர் சேர்த்தேன்.'));
+  assert.equal(w.post({...line,id:'litresFor'}).hash,w.runtime.sha256Hex('கண்மணிக்கு எத்தனை லிட்டர்?'));
+  assert.equal(w.synth,2);
+});
 for (const r of results) console.log(r.join(' | '));
 const failed = results.filter(r => r[0] === 'FAIL').length;
 console.log(`voice bridge: ${results.length - failed} passed, ${failed} failed`);

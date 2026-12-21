@@ -18,14 +18,40 @@ class VoiceBank {
       VoiceDriveState.geminiVoiceOptIn && VoiceDriveState.geminiSwitch &&
       _voiceScope().isNotEmpty && canRecordEntries;
 
+  static Map<String,Object?>? slot(String text) {
+    if (!Hive.isBoxOpen('animals')) return null;
+    for(final cow in animalsBy('cow')){
+      final name=txt(cow,'nameTamil').trim().isNotEmpty?txt(cow,'nameTamil').trim():txt(cow,'name').trim();
+      if(!RegExp(r'^[஀-௿]{1,32}( [஀-௿]{1,12})?$').hasMatch(name))continue;
+      final prefix='${tamilDative(name)} ';
+      if(!text.startsWith(prefix))continue;
+      final rest=text.substring(prefix.length);
+      final id=txt(cow,'id');
+      if(rest=='எத்தனை லிட்டர்?')return {'id':'litresFor','cowId':id};
+      final match=RegExp(r'^(\d+(?:\.\d{1,2})?) லிட்டர்( சேர்த்தேன்\.|\. சேர்க்கவா\?)$').firstMatch(rest);
+      if(match==null)continue;
+      final q=double.parse(match[1]!)*4;
+      if(q!=q.roundToDouble()||q<1||q>160)continue;
+      return {'id':rest.endsWith('?')?'askAdd':'drafted','cowId':id,'quarters':q.toInt()};
+    }
+    return null;
+  }
+
+  static Future<void> fill(String text) async {
+    try {
+      if (allowed && !_quotaBlocked) await read(text,generate:true);
+    } catch (_) { /* A miss never blocks the next command. */ }
+  }
+
   static Future<Uint8List?> read(String text, {String? audition, bool generate = false}) async {
     if (!allowed) return null;
     final scope = _voiceScope();
     final voice = audition ?? VoiceDriveState.ttsVoice;
     if (voice.isEmpty) return null;
     final catalogue = await lines();
-    final line = catalogue.where((v) => v['ta'] == text).firstOrNull;
-    if (line == null) return null; // Dynamic names and user text stay local.
+    final fixed = catalogue.where((v) => v['ta'] == text).firstOrNull;
+    final line=fixed==null?slot(text):<String,Object?>{'id':fixed['id']};
+    if (line == null) return null; // No free-text synthesis.
     final hash = sha256.convert(utf8.encode(text)).toString();
     final key = '$scope/$voice/$hash';
     final box = await (_cache ??= Hive.openBox('vimo_reply_audio'));
@@ -34,8 +60,16 @@ class VoiceBank {
     if (hit is Uint8List) return hit;
     if (!generate || _quotaBlocked || !_pending.add(key)) return null;
     try {
+      if (line.containsKey('cowId')) {
+        final budget='requests/$scope';
+        final stats=box.get(budget);
+        final used=stats is Map && stats['day']==_voiceDay?List<String>.from(stats['items']):<String>[];
+        if(used.length>=30 || used.contains(hash))return null;
+        await box.put(budget,{'day':_voiceDay,'items':[...used,hash]});
+        if(scope!=_voiceScope()||!allowed)return null;
+      }
       final data = await _VoiceBridge.current!.call('voiceLine', {
-        'id': line['id'], 'geminiVoiceOptIn': true,
+        ...line, 'geminiVoiceOptIn': true,
         'audition': ?audition,
       });
       if (data['hash'] != hash || data['voice'] != voice || data['id'] != line['id'] ||

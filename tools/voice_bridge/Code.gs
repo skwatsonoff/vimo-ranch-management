@@ -1294,6 +1294,26 @@ function voiceConfig() {
       !['gemini-3.8-flash-tts','gemini-3.8-flash-lite-tts'].includes(model)) return null;
   return {model,voice};
 }
+// Only server-resolved cow IDs and quarter-litre units, never ASR text.
+function spokenSlot(who,body) {
+  if (!['litresFor','askAdd','drafted'].includes(body.id) ||
+      typeof body.cowId!=='string' || !/^[A-Za-z0-9_-]{1,100}$/.test(body.cowId)) return null;
+  if (body.id!=='litresFor' && (!Number.isInteger(body.quarters) ||
+      body.quarters<1 || body.quarters>160)) return null;
+  const url='https://firestore.googleapis.com/v1/projects/'+prop('FIREBASE_PROJECT_ID')+
+    '/databases/(default)/documents/ranches/'+who.ranchId+'/animals/'+body.cowId;
+  const response=fetchJson(url,{headers:{Authorization:'Bearer '+body.idToken}});
+  const f=response.data && response.data.fields;
+  if (!f || !f.type || f.type.stringValue!=='cow') return null;
+  const name=((f.nameTamil||{}).stringValue || (f.name||{}).stringValue || '').trim();
+  if (!/^[஀-௿]{1,32}( [஀-௿]{1,12})?$/.test(name)) return null;
+  const cow=name.endsWith('்')?name.slice(0,-1)+'ுக்கு':/[ிீைெே]$/.test(name)?name+'க்கு':name+'வுக்கு';
+  const qty=body.quarters/4;
+  const ta=body.id==='litresFor'?cow+' எத்தனை லிட்டர்?':
+    cow+' '+qty+' லிட்டர்'+(body.id==='askAdd'?'. சேர்க்கவா?':' சேர்த்தேன்.');
+  return {id:body.id,ta,emotion:body.id==='drafted'?'happy':'curious'};
+}
+
 function voiceRequest(who, body) {
   if (!who.canRecord) return {error:'access'};
   const config = voiceConfig();
@@ -1302,7 +1322,8 @@ function voiceRequest(who, body) {
   const root = ranchFolder(who);
   if (consentRecord(root,who).geminiVoice !== true) return {error:'consent'};
   if (body.text !== undefined || body.audio !== undefined) return {error:'input'};
-  const line = voiceCatalogue.find(l => l.id === body.id);
+  const line = voiceCatalogue.find(l => l.id === body.id) ||
+     (body.op==='voiceLine' && !body.audition ? spokenSlot(who,body):null);
   if (body.audition) {
     if (who.role !== 'Admin' || !voiceCatalogue.slice(14,19).includes(line)) return {error:'access'};
     config.voice = body.audition;

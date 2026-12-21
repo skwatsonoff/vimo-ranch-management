@@ -1621,6 +1621,9 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         ok=await _out.say(line,(start)=>_out.system(_tts,line,_tamilReplies?'ta-IN':'en-IN',
             _tamilReplies?_tamilSpeaker:null,start),stop);
       }
+      if (clip==null && active() && _tamilReplies && kIsWeb && _capture!=null) {
+        unawaited(VoiceBank.fill(line));
+      }
       if (!ok && active() && _tamilReplies && companionFlag('englishTanglish')) {
         ok=await _out.say(say.tanglish,(start)=>_out.system(_tts,say.tanglish,'en-IN',null,start),stop);
       }
