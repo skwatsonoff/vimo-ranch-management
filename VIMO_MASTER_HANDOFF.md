@@ -1871,3 +1871,7 @@ Review branch astra/vimo-living-companion from 0f5cc4d. No production release or
 - [Verification matrix](docs/VIMO_COMPANION_TEST_REPORT.md)
 - [Rollback](docs/VIMO_COMPANION_ROLLBACK.md)
 - [Art review requests](design/mascot/ART_REQUEST.md)
+
+### Visual review · 21 December 2026
+
+See [the 36 Flutter poses and six Tamil samples](test/mascot/goldens/README.md). The eyelids now draw different curves when smiling and resting. The test suite compares decoded pixels against these review samples. Quick turns retain the prior final within available space while showing the incoming words. A speech stop invalidates the mouth immediately. The images record a work in progress. Owner approval and phone checks are still required.

@@ -1,5 +1,4 @@
 import 'dart:math' as math;
-import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 
 enum Viseme { rest, mbp, aa, ei, ai, u, o, tl, sy, kg, vf }

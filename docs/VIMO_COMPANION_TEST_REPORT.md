@@ -18,6 +18,10 @@
 | Delivery checks | — | 1 | 1 |
 | Release web build | Passed | Passed | Passed |
 
+The P9 release-check run [50715774555](https://github.com/skwatsonoff/vimo-ranch-management/actions/runs/50715774555) confirmed the same 445 passing tests and 57 infos on b272a69.
+
+[50753206929](https://github.com/skwatsonoff/vimo-ranch-management/actions/runs/50753206929) passed 448 Flutter tests including the screen integration, immediate mouth rest and rapid transcript turns. The [review frames](../test/mascot/goldens/README.md) capture a later eyelid revision. The comparison suite reads reviewed PNGs without regenerating expectations. See the [branch checks](https://github.com/skwatsonoff/vimo-ranch-management/actions/workflows/flutter-checks.yml?query=branch%3Aastra%2Fvimo-living-companion) for the latest test counts.
+
 The original analysis policy permits info diagnostics. The Flutter command in this repository is flutter analyze --no-fatal-infos --no-pub. Release verification uses flutter build web --release --no-pub --no-wasm-dry-run. The local workspace had no Flutter SDK. Full Flutter, browser, interop and build results are from branch Actions. The synthetic checks use time and audio doubles. Intermediate rig commits failed on ambiguous Dart decimal expressions. fe8785e corrected those errors. The subsequent telemetry revision failed analysis on a dropdown callback inferred as Object. 2bd674d explicitly typed it as RenderTier. No test was removed or weakened. The Python training suite also ran in the checks. No paid dependency, real AI request, service deployment or ranch write was needed for verification.
 
 ### Reproducible art check
@@ -30,7 +34,7 @@ Each status applies to the precise scope in its row. A simulated result gives no
 
 | ID | Status | Evidence and limits |
 |---|---|---|
-| RC-1 | Verified (automated) | Renderer tap test excludes HtmlElementView across enum states. The enabled screen selects the mesh widget. Old media remains in the rollback path. Full app DOM verification is outstanding. |
+| RC-1 | Verified (automated) | Renderer tap test excludes HtmlElementView across enum states. A real Voice Milk widget test enables the drawing, starts the fake microphone with a tap, and checks for the legacy widget and platform view. Old media remains in the rollback path. Full app DOM verification is outstanding. |
 | RC-2 | Verified (automated) | V2 fake-player tests cover missing start, failure, cancel and stale starts. Physical silence is not measurable from web callbacks. |
 | RC-3 | Verified (automated) | Browser Tamil selection rejects missing voices. English transliteration needs explicit opt-in in V2. |
 | RC-4 | Implemented, not verified | Gesture priming, voice list refresh and timeout. Cold Safari playback awaits device evidence. |
@@ -38,7 +42,7 @@ Each status applies to the precise scope in its row. A simulated result gives no
 | RC-6 | Implemented, not verified | Best-effort silent-mode preference. Recording can require a different audio session. No switch detection. |
 | RC-7 | Implemented, not verified | Explicit device choice takes precedence. Consent, bridge and Gemini switches gate the default. Requires a real account check. |
 | RC-8 | Verified (automated) | Ten controller ticket cycles using fakes, repeated final ignored, lost result recovered from one held WAV. The two-reopen policy survives only outside on-demand mode. |
-| RC-9 | Verified (automated) | Fixed tail scroll layout at 320, 390 and 430 logical pixels. Pixel goldens, the top fade and a guaranteed 2.5 s hold during overlapping turns are outstanding. |
+| RC-9 | Verified (automated) | Fixed tail scroll layout at 320, 390 and 430 logical pixels. The top edge fades with overflow. Rapid turns keep the previous final for 2.5 s within available space. Newest words take priority on overflow. |
 | RC-10 | Implemented, not verified | Flagged soft idle with local wake, hard release and off-topic path. Synthetic wake tests do not exercise the entire Flutter timer and permission chain. |
 | RC-11 | Verified (automated) | Simulated healthy route stays live. A detected broken route retries once with a known grant. Unknown permission requires a tap. Calls and unexplained mute still interrupt. |
 | RC-12 | Implemented, not verified | The same stream survives synthetic pauses. New visits, hard stops and Home Screen permission prompts are controlled by the browser. |
@@ -53,13 +57,13 @@ Each status applies to the precise scope in its row. A simulated result gives no
 
 | Criterion | Status | Remaining evidence |
 |---|---|---|
-| Enabled mascot excludes video and animated WebP | Implemented, not verified | Renderer test and source selection covered. Full signed-in browser DOM and asset-request assertion still needed. |
+| Enabled mascot excludes video and animated WebP | Implemented, not verified | Renderer, feature-enabled Voice Milk widget and source selection covered. Full signed-in browser DOM and asset-request assertion still needed. |
 | All state rows, immediate interruption | Blocked | Shared poses remain. Full hand, expression, spin and cuddle artwork and performance approval are missing. |
 | Honest mouth movement | Implemented, not verified | Playback lifecycle and estimated timing tested. 200 generated Tamil cases check initial closures only. No real bank exists to compute the 40-line MBP score. No phoneme-accuracy claim. |
-| Live text | Implemented, not verified | Widget tail layout and controller partial isolation covered. Missing pixel goldens and full fake-mic-to-Flutter browser flow. |
+| Live text | Implemented, not verified | Widget tail layout and controller partial isolation covered. Six [pixel references](../test/mascot/goldens/README.md) cover interim and final words. A full fake-mic-to-Flutter browser flow is outstanding. |
 | Continuity | Implemented, not verified | Simulations cover 30 one-minute pauses and ten controller reopens. No 30-minute device report or measured 700 ms response. |
 | Cost | Verified (automated) | Mock bridge refuses billing, unknown models, access failures, free input and exhausted quota. Live project status is untested. |
-| Performance | Implemented, not verified | Asset budgets pass. 36 decoded pose renders are smoke checks. No approved pixel goldens, profile snapshots, measured GPU costs or device FPS. |
+| Performance | Implemented, not verified | Asset budgets pass. Pixel references cover 36 sampled poses. Owner approval, profile snapshots, measured GPU costs and phone FPS remain outstanding. |
 | Regression safety | Verified (automated) | Existing Flutter and bridge suites retained. No marketplace edits. Physical sync, roles and offline device behaviour still need smoke tests. |
 
 ### Owner evidence

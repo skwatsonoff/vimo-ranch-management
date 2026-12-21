@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'dart:ui' as ui;
-import 'package:crypto/crypto.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -22,11 +21,26 @@ const poses = [
 Future<void> review(String name, ui.Image image) async {
   final pixels = (await image.toByteData())!.buffer.asUint8List();
   expect(pixels.isNotEmpty, isTrue);
-  final hash = sha256.convert(pixels).toString();
-  final png = await image.toByteData(format: ui.ImageByteFormat.png);
-  final dir = Directory('build/mascot_review')..createSync(recursive: true);
-  File('${dir.path}/$name.png').writeAsBytesSync(png!.buffer.asUint8List());
-  File('${dir.path}/pixels.txt').writeAsStringSync('$hash $name\n',mode: FileMode.append);
+  // Compare decoded pixels so changes to the PNG encoder are harmless.
+  final bytes = File('test/mascot/goldens/$name.png').readAsBytesSync();
+  final codec = await ui.instantiateImageCodec(bytes);
+  final expected = (await codec.getNextFrame()).image;
+  try {
+    expect(image.width,expected.width,reason:name);
+    expect(image.height,expected.height,reason:name);
+    final target = (await expected.toByteData())!.buffer.asUint8List();
+    var differences = 0;
+    for (var i = 0; i < target.length; i += 4) {
+      if (pixels[i] != target[i] || pixels[i+1] != target[i+1] ||
+          pixels[i+2] != target[i+2] || pixels[i+3] != target[i+3]) {
+        differences++;
+      }
+    }
+    expect(differences,0,reason:'Review $name against the Flutter reference before updating it.');
+  } finally {
+    expected.dispose();
+    codec.dispose();
+  }
 }
 
 void main() {
