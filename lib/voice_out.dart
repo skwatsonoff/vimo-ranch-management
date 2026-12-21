@@ -248,8 +248,8 @@ class _CompanionSettingsState extends State<CompanionSettings> {
           subtitle:const Text('குரல் பதிவும் பேசிய வார்த்தைகளும் இதில் சேராது.'),
           onTap:() async {
             await Clipboard.setData(ClipboardData(text:companionMetrics(VoiceDiagnostics.events())));
-            if(context.mounted) ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content:Text('நகலெடுத்தாச்சு')));
+            if(context.mounted) { ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content:Text('நகலெடுத்தாச்சு'))); }
           }),
         if (companionFlag("softIdle"))
           DropdownButton<int>(value:toInt(settingValue(accountSetting("softIdleMinutes"),5)).clamp(1,15),

@@ -68,8 +68,8 @@ class _LabState extends State<MascotLabScreen>{
       ]),
       DropdownButton(value:pose,items:[for(final v in VoiceState.values)
         DropdownMenuItem(value:v,child:Text(v.name))],onChanged:(v)=>setState(()=>pose=v!)),
-      DropdownButton(value:tier,items:[for(final v in RenderTier.values)
-        DropdownMenuItem(value:v,child:Text(v.name))],onChanged:timer?.isActive==true?null:(v)=>setState(()=>tier=v!)),
+      DropdownButton<RenderTier>(value:tier,items:[for(final v in RenderTier.values)
+        DropdownMenuItem(value:v,child:Text(v.name))],onChanged:timer?.isActive==true?null:(RenderTier? v){if(v!=null)setState(()=>tier=v);}),
       const Text('தலை சாய்வு'),
       Slider(value:tilt,min:-.2,max:.2,onChanged:(v)=>setState(()=>tilt=v)),
       FilledButton(onPressed:tour,child:const Text('எல்லா நிலைகளையும் சோதிக்கவும் • 20 s')),
