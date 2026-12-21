@@ -22,6 +22,31 @@ void main(){
     d.onEvent(VoiceEventKind.reportSaved);
     expect(d.pose,VoiceState.saveFailed);
   });
+  test('happy eyes lead the calf, soften in sleep and recover on interrupt', () {
+    final d = MascotDirector()..update(VoiceState.saved);
+    final p = MotionLayers();
+    void frames(int count) {
+      for (var i=0; i<count; i++) {
+        p.advance(d,RenderTier.low,1/60,0,false);
+      }
+    }
+    frames(11);
+    expect(p.smile,greaterThan(.65));
+    expect(p.calfSmile,lessThan(.1));
+    frames(11);
+    expect(p.eyes,lessThan(.08));
+    expect(p.calfEyes,lessThan(.08));
+    d.update(VoiceState.error);
+    frames(10);
+    expect(p.eyes,greaterThan(.95));
+    d.update(VoiceState.softIdle);
+    frames(24);
+    expect(p.eyes,lessThan(.08));
+    expect(p.smile,lessThan(.02));
+    d.update(VoiceState.hearing);
+    frames(15);
+    expect(p.calfEyes,greaterThan(.95));
+  });
   for(final state in VoiceState.values){
     test('reduced motion • ${state.name}',(){
       final d=MascotDirector()..update(state);

@@ -1,10 +1,12 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'rig_model.dart';
 import 'motion_layers.dart';
 
 class RigEvaluator {
   final RigModel model;
   double mouthX=0,mouthY=0;
+  final eyeCenters = Float64List(8);
   final RigBuffers mesh;
   RigEvaluator(this.model):mesh=RigBuffers(model);
   void evaluate(MotionLayers p){
@@ -62,6 +64,13 @@ class RigEvaluator {
         }else{x-=103*p.nuzzle*weight;}
         mesh.xy[k]=x;
         mesh.xy[k+1]=y-math.max(0,lift);
+        if (eye && i == count ~/ 2) {
+          final offset = switch (id) {
+            Part.eyeL => 0, Part.eyeR => 2, Part.calfEye => 4, _ => 6,
+          };
+          eyeCenters[offset] = x;
+          eyeCenters[offset + 1] = mesh.xy[k + 1];
+        }
         if(id==Part.mouth && i==count~/2){
           mouthX=x;
           mouthY=mesh.xy[k+1];

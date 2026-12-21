@@ -25,7 +25,14 @@ class MotionLayers {
   double time=0,head=0,calf=0,arm=0,breath=0,eyes=1,calfEyes=1,
     hop=0,kick=0,ear=0,tail=0,pony=0,bell=0,nuzzle=0,gaze=0,jaw=0,
     rounded=0,level=0,tiltAdjust=0;
+  double smile = 0, calfSmile = 0, sleepy = 0;
   bool reduced=false;
+
+  static double _smilingEyes(double t) {
+    return keyform((t - .085) / .10, 0, 1) *
+        keyform((.60 - t) / .15, 0, 1);
+  }
+
   void advance(MascotDirector director,RenderTier tier,double dt,double input,bool reduce){
     reduced=reduce;
     time+=dt;
@@ -49,8 +56,22 @@ class MotionLayers {
     final target=tilt+(nod ? 0.05*math.sin(t*5):0)+.016*breath+tiltAdjust;
     head+=((reduce?0:target)-head)*(1-math.exp(-dt*16));
     calf+=((reduce?0:-tilt*.65-.032*math.sin(time*2.7))-calf)*(1-math.exp(-dt*7));
-    eyes=asleep ? 0.015:_blink(time+1.6,3.92)*_blink(time+1.33,31.36);
-    calfEyes=asleep ? 0.015:_blink(time+.54,4.63);
+    // Curve closed lids upward on a reward, downward in sleep. The calf
+    // follows the girl's response, keeping the two faces independent.
+    sleepy += ((asleep ? 1 : 0) - sleepy) * (1 - math.exp(-dt * 16));
+    final cuddle = s == VoiceState.saved
+        ? keyform((t - 1.1) / .18, 0, 1) * keyform((2.65 - t) / .22, 0, 1)
+        : 0.0;
+    final joy = happy ? _smilingEyes(t) : 0.0;
+    final response = happy ? _smilingEyes(t - .12) : 0.0;
+    smile += (math.max(joy, cuddle) - smile) * (1 - math.exp(-dt * 48));
+    calfSmile += (math.max(response, cuddle) - calfSmile) * (1 - math.exp(-dt * 48));
+    final attention = s == VoiceState.hearing || s == VoiceState.attention;
+    final open = attention ? 1 + .08 * keyform((.3 - t) / .20, 0, 1) : 1.0;
+    eyes = math.max(.012, (1 - math.max(sleepy, smile)) * open *
+        _blink(time + 1.6, 3.92) * _blink(time + 1.33, 31.36));
+    calfEyes = math.max(.012, (1 - math.max(sleepy, calfSmile)) *
+        _blink(time + .54, 4.63));
     final stretch=wave?1.5+.22*math.sin(13*t):listen ? 0.70:ask ? 0.41:happy ? 0.95:0.0;
     arm+=((reduce?0:stretch)-arm)*a;
     final peak=s==VoiceState.saved?147.0:62.0;
