@@ -17,6 +17,18 @@ jobs:
           cache: true
       - name: Install packages
         run: flutter pub get
+      - name: Capture synthetic Flutter review sheets
+        if: github.ref == 'refs/heads/astra/vimo-living-companion'
+        run: |
+          flutter test --no-pub test/mascot/review_frames.dart
+          cat build/mascot_review/pixels.txt
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/astra/vimo-living-companion'
+        with:
+          name: vimo-review
+          path: build/mascot_review/
+          retention-days: 1
+          if-no-files-found: error
       - name: Voice training scripts (Python)
         run: |
           pip install --quiet pytest
