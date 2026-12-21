@@ -675,8 +675,16 @@ class VoiceCaptureController {
       case 'empty':
         _liveClips.remove(event.utterance);
         _backToListening();
+      case 'lost':
       case 'unsent':
-        // None of it left the phone: the sentence path writes it down.
+        if (event.kind == 'lost' && !onDemand) {
+          _liveClips.remove(event.utterance);
+          _log('asr_missed', {'error': 'live-lost', 'inRow': _missedInRow + 1});
+          _miss(event.generation, CaptureError.recognitionUnavailable);
+          return;
+        }
+        // Claim the WAV once. A late socket final has no clip and is ignored.
+        // Never promote interim words or retry a quota failure here.
         final clip = _liveClips.remove(event.utterance);
         if (clip == null) {
           _backToListening();
@@ -686,10 +694,6 @@ class VoiceCaptureController {
         unawaited(
           _transcribe(CapturedSpeech(clip.generation, clip.wav, clip.seconds)),
         );
-      case 'lost':
-        _liveClips.remove(event.utterance);
-        _log('asr_missed', {'error': 'live-lost', 'inRow': _missedInRow + 1});
-        _miss(event.generation, CaptureError.recognitionUnavailable);
     }
   }
 

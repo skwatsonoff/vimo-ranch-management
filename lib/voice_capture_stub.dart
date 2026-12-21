@@ -19,3 +19,6 @@ bool captureSoftSleep(bool enable) => false;
 bool micOwnsAudio()=>false;
 void webFeedback(int pattern){}
 void playCaptureCue(List<int> bytes,double volume){}
+
+void frameProbe(String state, bool reset){}
+String finishFrameProbe()=>'{}';

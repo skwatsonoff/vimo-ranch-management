@@ -19,6 +19,8 @@ class Context extends EventTarget {
   createScriptProcessor(){return source = part();}
 }
 window.AudioContext = Context;
+let grant='prompt';
+const permissions = {query:async()=>({state:grant})};
 const mediaDevices = new EventTarget();
 mediaDevices.getUserMedia = async () => {
   reads++;
@@ -28,7 +30,7 @@ mediaDevices.getUserMedia = async () => {
   inputs.push(track);
   return {getAudioTracks:()=>[track],getTracks:()=>[track]};
 };
-vm.runInNewContext(code,{window,document,btoa,navigator:{mediaDevices},performance:{now:()=>time},
+vm.runInNewContext(code,{window,document,btoa,navigator:{mediaDevices,permissions},performance:{now:()=>time},
   setTimeout,clearTimeout,setInterval:f=>poll=f,clearInterval:()=>poll=null});
 const mic = window.vimoMic;
 const send = (n,volume=0) => {
@@ -92,4 +94,37 @@ async function open(gen){
   assert.equal(reads,before);mic.stop(4,'hard-idle');
   assert.ok(Object.values(JSON.parse(mic.held())).every(v=>!v));
   console.log('PASS 30 simulated soft-idle wakes, route changes, preroll and hard release');
+  await open(5);mic.configureCapture(false);
+  const beforeRoute=reads;
+  inputs.at(-1).muted=true;
+  mediaDevices.dispatchEvent(new Event('devicechange'));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(reads,beforeRoute);
+  assert.equal(mic.phase(),'interrupted');
+  console.log('PASS route without persisted permission requires a tap and never prompts');
+  grant='granted';
+  await open(6);mic.configureCapture(false);
+  const oldTrack=inputs.at(-1), base=reads;
+  oldTrack.muted=true;
+  mediaDevices.dispatchEvent(new Event('devicechange'));
+  mediaDevices.dispatchEvent(new Event('devicechange'));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(oldTrack.readyState,'ended');
+  assert.equal(reads,base+1);assert.equal(mic.phase(),'ready');
+  send(32,.2);send(65);assert.equal(segments.at(-1)[0],6);
+  inputs.at(-1).dispatchEvent(new Event('ended'));
+  assert.equal(mic.phase(),'interrupted');assert.equal(reads,base+1);
+  assert.ok(Object.values(JSON.parse(mic.held())).every(v=>!v));
+  console.log('PASS one granted foreground route recovery and no repeat');
+  let frame;
+  window.requestAnimationFrame=f=>{frame=f;return 12;};
+  window.cancelAnimationFrame=id=>{assert.equal(id,12);frame=null;};
+  mic.frameProbe('idle',true);
+  frame(16);frame(32);mic.frameProbe('speaking',false);frame(48);
+  assert.deepEqual(JSON.parse(mic.finishFrameProbe()),{idle:[16],speaking:[16]});
+  assert.equal(frame,null);
+  mic.frameProbe('saved',true);frame(64);
+  document.visibilityState='hidden';document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(frame,null);assert.equal(mic.finishFrameProbe(),'{}');
+  console.log('PASS lab intervals separated by state and discarded when hidden');
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -73,6 +73,7 @@
   let lastMeter = -100;
   let healthTimer = null;
   let gated = false;
+  let routeUsed=false, routePending=false, routeAt=-Infinity;
   let adaptive=false, demand=false, asleep=false, lastSpoke=0, wakeFrames=[], warmMs=0;
   function closeIdle() {
     if (!live || inSpeech || live.utts.length) return;
@@ -165,6 +166,7 @@
   // Releases every audio resource. Safe to call many times.
   function release() {
     stopClip();
+    routeUsed=routePending=false; routeAt=-Infinity;
     quietUntil=0;adaptive=demand=asleep=false; wakeFrames=[];warmMs=0;
     clearInterval(healthTimer);
     healthTimer = null;
@@ -243,7 +245,7 @@
   }
 
   function frame(raw, myGen) {
-    if (myGen !== gen || !context) return;
+    if (myGen !== gen || !context || routePending) return;
     lastFrame = now();
     framesSeen++;
     if (phase === 'starting' && framesSeen >= 2 && track && track.readyState === 'live' && !track.muted) {
@@ -750,9 +752,63 @@
     node.connect(sink);
   }
 
+  const inputOptions = {audio: {channelCount:1, echoCancellation:true,
+    noiseSuppression:true, autoGainControl:true}};
+
+  // Only positive device switches can recover automatically. A call or an
+  // unexplained mute must still release the mic and wait for the next tap.
+  function watchTrack(myGen) {
+    const original=track;
+    for (const event of ['mute','ended']) listen(original,event,()=>{
+      if (track!==original || myGen!==gen) return;
+      if (adaptive && now()-routeAt<1500) void switchInput(myGen);
+      else interrupt(event==='mute'?'track-muted':'track-ended',myGen);
+    });
+  }
+
+  async function switchInput(myGen) {
+    if (routePending || myGen!==gen) return;
+    if (routeUsed || phase!=='ready' || interruptionActive() ||
+        !context || context.state!=='running') return interrupt('route-change',myGen);
+    routeUsed=routePending=true;
+    const ctx=context;
+    const current=()=>myGen===gen && phase==='ready' && context===ctx && !interruptionActive();
+    const old=stream;
+    stream=track=null;
+    stopTracks(old);
+    source.disconnect();
+    resetSpeech();
+    resampler=null;
+    warmMs=0;wakeFrames=[];
+    emit({type:'speech',gen,on:false,utt:0});
+    let next;
+    try {
+      const grant=await permissionState();
+      if(!current())return;
+      if(grant!=='granted'){
+        emit({type:'diag',gen,step:'route-needs-tap'});
+        return interrupt('route-change',myGen);
+      }
+      next=await navigator.mediaDevices.getUserMedia(inputOptions);
+      if(!current()){stopTracks(next);return;}
+      const nextTrack=next.getAudioTracks()[0];
+      if(!nextTrack || nextTrack.readyState!=='live' || nextTrack.muted)throw Error('no-track');
+      source=ctx.createMediaStreamSource(next);
+      source.connect(node);
+      stream=next;track=nextTrack;
+      watchTrack(myGen);
+      lastFrame=now();
+      emit({type:'diag',gen,step:'route-reacquired'});
+    } catch (_) {
+      stopTracks(next);
+      if(current())interrupt('route-change',myGen);
+    } finally {
+      if(gen===myGen)routePending=false;
+    }
+  }
+
   function watch(myGen) {
-    listen(track, 'mute', () => interrupt('track-muted', myGen));
-    listen(track, 'ended', () => interrupt('track-ended', myGen));
+    watchTrack(myGen);
     listen(context, 'statechange', () => {
       const s = context && context.state;
       if (s === 'interrupted' || s === 'closed' || (s === 'suspended' && phase === 'ready')) {
@@ -771,6 +827,10 @@
     listen(window, 'pagehide', () => interrupt('pagehide', myGen));
     listen(document, 'freeze', () => interrupt('freeze', myGen));
     if (navigator.mediaDevices) listen(navigator.mediaDevices, 'devicechange', () => {
+      if (adaptive) routeAt=now();
+      if (adaptive && (routePending || !track || track.readyState!=='live' || track.muted)) {
+        void switchInput(myGen);return;
+      }
       if (adaptive && track && track.readyState==='live' && !track.muted && now()-lastFrame<1500) {
         emit({type:'diag',gen,step:'route-retained'});return;
       }
@@ -823,7 +883,7 @@
     setPhase('starting');
 
     permissionState().then(state=>{if(myGen===gen) emit({type:'diag',gen,step:'permission',state});});
-    const constraints = { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
+    const constraints = inputOptions;
     let request;
     try { request = navigator.mediaDevices.getUserMedia(constraints); } catch (e) { request = Promise.reject(e); }
     emit({ type: 'diag', gen: myGen, step: 'getUserMedia-requested' });
@@ -1006,7 +1066,40 @@
     navigator.vibrate(kind===2?[20,40,20]:kind===1?20:10);
   }
 
+  // Owner-initiated lab only. No persistent history or network traffic.
+  let probeId=null, probeState='', probeLast=null, frameGroups=null;
+  function probeFrame(at) {
+    if (!frameGroups) return;
+    if (document.visibilityState!=='visible') {probeLast=null;return;}
+    if (probeLast!==null && at>probeLast) {
+      const group=frameGroups[probeState] || (frameGroups[probeState]=[]);
+      if(group.length<3600) group.push(at-probeLast);
+    }
+    probeLast=at;
+    probeId=window.requestAnimationFrame(probeFrame);
+  }
+  function finishFrameProbe() {
+    if(probeId!==null)window.cancelAnimationFrame(probeId);
+    document.removeEventListener('visibilitychange',discardHidden);
+    const groups=frameGroups || {};
+    frameGroups=null;probeId=probeLast=null;
+    return JSON.stringify(groups);
+  }
+  function discardHidden(){
+    if (document.visibilityState!=='visible')finishFrameProbe();
+  }
+  function frameProbe(state,reset) {
+    if(reset) {
+      finishFrameProbe();
+      if(typeof window.requestAnimationFrame!=='function')return;
+      frameGroups=Object.create(null);
+      document.addEventListener('visibilitychange',discardHidden);
+      probeId=window.requestAnimationFrame(probeFrame);
+    }
+    probeState=['idle','saved','speaking'].includes(state)?state:'other';
+  }
   window.vimoMic = {
+    frameProbe,finishFrameProbe,
     ownsAudio, cue, feedback,
     configureCapture, softSleep, primeVoice, playClip: playReply, stopClip, closePreview,
     capabilities() { return JSON.stringify(capabilities()); },

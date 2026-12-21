@@ -2,7 +2,17 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ranch_management/main.dart';
 
+import 'package:ranch_management/voice_diagnostics.dart' show VoiceEvent;
 void main() {
+  test('diagnostic export excludes text, arbitrary metadata and unrelated events',(){
+    final result=companionMetrics([
+      VoiceEvent(DateTime.utc(2026),'capture_diag',{'firstPartialMs':462,'text':'மணி','tier':'மணி'}),
+      VoiceEvent(DateTime.utc(2026),'heard',{'ms':9988}),
+    ]);
+    expect(result,contains('462'));
+    expect(result,isNot(contains('மணி')));
+    expect(result,isNot(contains('9988')));
+  });
   test('no start means no playing even if API returns ended', () async {
     final out=VoiceOut();
     expect(await out.say('தமிழ்', (_) async=>'ended', (){}),isFalse);

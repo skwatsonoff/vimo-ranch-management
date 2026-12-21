@@ -183,6 +183,17 @@ class VoiceOut {
   }
 }
 
+// Export timing and result codes only. Never forward the full diagnostics store.
+String companionMetrics(Iterable<VoiceEvent> events) {
+  const kinds = {'tts_started','tts_ended','tts_failed','capture_diag','asr_done',
+    'capture_error','live_state','first_words','feedback_unavailable'};
+  const numbers = {'firstPartialMs','finalAfterEndMs','ms','sent','chunks','interimGrowth','interimReplace'};
+  return jsonEncode([for (final e in events.where((e)=>kinds.contains(e.type)).toList().reversed.take(200))
+    {'t':e.time.toUtc().toIso8601String(),'event':e.type,
+      if (const {'clip','approximate'}.contains(e.details['tier'])) 'tier':e.details['tier'],
+      for(final k in numbers) if(e.details[k] is int) k:e.details[k]}]);
+}
+
 class CompanionSettings extends StatefulWidget {
   const CompanionSettings({super.key});
   @override
@@ -233,6 +244,13 @@ class _CompanionSettingsState extends State<CompanionSettings> {
             }),
         if (kDebugMode || (canManageRanch && companionFlag("mascotLab")))
           ListTile(title:const Text("மஸ்காட் சோதனை திறக்கவும்"),onTap:()=>push(context,const MascotLabScreen())),
+        ListTile(title:const Text('குரல் சோதனை நேரங்களை நகலெடு'),
+          subtitle:const Text('குரல் பதிவும் பேசிய வார்த்தைகளும் இதில் சேராது.'),
+          onTap:() async {
+            await Clipboard.setData(ClipboardData(text:companionMetrics(VoiceDiagnostics.events())));
+            if(context.mounted) ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content:Text('நகலெடுத்தாச்சு')));
+          }),
         if (companionFlag("softIdle"))
           DropdownButton<int>(value:toInt(settingValue(accountSetting("softIdleMinutes"),5)).clamp(1,15),
             items:[for(int i=1;i<=15;i++)DropdownMenuItem(value:i,child:Text("$i நிமிடங்கள்"))],

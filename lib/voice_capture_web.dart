@@ -262,3 +262,8 @@ external void webFeedback(int pattern);
 @JS('vimoMic.cue')
 external void _cue(JSUint8Array data,double volume);
 void playCaptureCue(Uint8List bytes,double volume)=>_cue(bytes.toJS,volume);
+
+@JS('vimoMic.frameProbe')
+external void frameProbe(String state, bool reset);
+@JS('vimoMic.finishFrameProbe')
+external String finishFrameProbe();

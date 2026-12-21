@@ -34,6 +34,29 @@ void main(){
     expect(heard,List.generate(10,(i)=>'கண்மணி ${i+1}'));
     expect(asr.calls,isEmpty);
   });
+  test('lost socket uses the held WAV once and discards late or repeated events',() async {
+    final mic=FakeCaptureBackend(), asr=FakeAsr();
+    final voice=VoiceCaptureController(backend:mic,speechToText:asr,locale:'ta-IN',
+      live:FakeLive(),onDemand:true);
+    addTearDown(voice.dispose);
+    final heard=<String>[];
+    voice.transcripts.listen(heard.add);
+    final gen=voice.startFromTap();
+    mic.ready();
+    await pumpEventQueue();
+    mic.liveWords(gen,'partial',utt:1,text:'மணி');
+    mic.speakLive(gen,1);
+    mic.liveWords(gen,'lost',utt:1);
+    mic.liveWords(gen,'lost',utt:1);
+    mic.liveWords(gen,'final',utt:1,text:'மணி ஏழு');
+    await pumpEventQueue();
+    expect(heard,isEmpty);
+    expect(asr.calls.length,1);
+    asr.calls.single.complete('மணி ஐந்து');
+    await pumpEventQueue();
+    expect(heard,['மணி ஐந்து']);
+    expect(voice.phase,CapturePhase.listening);
+  });
   test('split PCM has 250 ms overlap, parser receives a single join',(){
     final chunks=splitMilkWav(Uint8List(44+32000*30)).toList();
     expect(chunks.every((c)=>c.length<=44+32000*14),isTrue);

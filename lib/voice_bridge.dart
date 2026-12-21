@@ -405,7 +405,10 @@ class BridgeLiveWords implements LiveWords {
       const key='vimoLiveTicketBudget';
       final row=box.get(key);
       final used=row is Map && row['day']==_voiceDay ? toInt(row['used']) : 0;
-      if (used >= 80) throw const LiveUnavailable('quota');
+      if (used >= 80) {
+        await setSetting(accountSetting('voiceQuotaDay'), _voiceDay);
+        throw const LiveUnavailable('quota');
+      }
       await box.put(key,{'day':_voiceDay,'used':used+1});
     }
     final names = [

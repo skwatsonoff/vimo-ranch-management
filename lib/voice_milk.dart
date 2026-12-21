@@ -573,7 +573,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     if (engine is! SystemSpeechEngine || !_foreground || !_running) return;
     _recognizerWatch = Timer(const Duration(seconds: 59), () async {
       if (!mounted || !_foreground || !_running || _report || _speaking ||
-          _geminiBusy || _micError != null || engine != _engine) return;
+          _replyBusy || _geminiBusy || _micError != null || engine != _engine) { return; }
       try {
         await engine.cancel().timeout(const Duration(seconds: 1));
       } catch (_) {}
@@ -587,8 +587,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   Timer? _restart;
   Timer? _sleep;
 
-  /// Ends a sentence once the words stop changing. Browsers mark nothing as
-  /// final until the microphone stops, so VIMO decides itself, as Siri does.
+  // Interim captions never commit a command. Only a final reaches dialogue.
   bool _resting=false;
   bool get _adaptive => kIsWeb && !debugVoiceCapture;
   bool get _soft => _adaptive && companionFlag('softIdle');
@@ -1136,7 +1135,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       }));
       _engineSubs.add(controller.backend.events.listen((e){
         if(mounted && e is CapturePhaseEvent && e.phase=='speech-end' &&
-            controller.isCurrent(e.generation))setState(()=>_hearing=false);
+            controller.isCurrent(e.generation)){setState(()=>_hearing=false);}
       }));
     }
     // The Tamil speaking voice is separate: failing to find one leaves
@@ -2950,6 +2949,9 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   }
 
   void _tapOrb() {
+    if (kIsWeb && _v2 && _capture==null && !_replyBusy) {
+      primeWebVoice(companionFlag('silentReplies',true),false);
+    }
     if (_captureNeed != null && _capture != null) {
       if (!_captureNeed!.startsWith(CaptureEngineCodes.prefix) ||
           _captureNeed!.startsWith('paused-') ||
@@ -3149,16 +3151,21 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       // Only after the existing milk write succeeded: learn from it.
       _learnFromSaved(saved);
       if (!mounted) return;
-      if(_v2 && count>0){UiSound.play(UiSoundKind.saved);_feedback(1);}
-      if(_living && count>0) {
-        final overlay=Overlay.maybeOf(context,rootOverlay:true);
-        final tier=_tier;
-        if(overlay!=null){
-          final entry=OverlayEntry(builder:(_)=>Positioned(top:64,left:0,right:0,
-            child:IgnorePointer(child:LivingRigRenderer(state:VoiceState.saved,tier:tier))));
-          overlay.insert(entry);
-          Timer(const Duration(milliseconds:2800),(){entry.remove();entry.dispose();});
+      // Optional feedback must never turn a successful write into a retry.
+      try {
+        if(_v2 && count>0){UiSound.play(UiSoundKind.saved);_feedback(1);}
+        if(_living && count>0) {
+          final overlay=Overlay.maybeOf(context,rootOverlay:true);
+          final tier=_tier;
+          if(overlay!=null){
+            final entry=OverlayEntry(builder:(_)=>Positioned(top:64,left:0,right:0,
+              child:IgnorePointer(child:LivingRigRenderer(state:VoiceState.saved,tier:tier))));
+            overlay.insert(entry);
+            Timer(const Duration(milliseconds:2800),(){entry.remove();entry.dispose();});
+          }
         }
+      } catch (_) {
+        VoiceDiagnostics.log('feedback_unavailable');
       }
       final messenger = ScaffoldMessenger.maybeOf(context);
       Navigator.of(context).pop();
