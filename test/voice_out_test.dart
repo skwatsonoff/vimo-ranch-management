@@ -13,6 +13,27 @@ void main() {
     expect(result,isNot(contains('மணி')));
     expect(result,isNot(contains('9988')));
   });
+  test('audio cancellation signals the painted mouth before another tick', () async {
+    final out = VoiceOut();
+    final done = Completer<String>();
+    final states = <double>[];
+    out.lips.addListener(() => states.add(out.lips.jaw));
+    final result = out.say('ஆமா', (start) {
+      start(0);
+      return done.future;
+    }, () {});
+    out.lips.sample(70);
+    expect(out.lips.jaw, greaterThan(0));
+    out.cancel();
+    expect(states, [0]);
+    expect(out.lips.playing, isFalse);
+    done.complete('ended');
+    expect(await result, isFalse);
+    expect(states, [0]);
+    out.lips.dispose();
+    out.status.dispose();
+  });
+
   test('no start means no playing even if API returns ended', () async {
     final out=VoiceOut();
     expect(await out.say('தமிழ்', (_) async=>'ended', (){}),isFalse);

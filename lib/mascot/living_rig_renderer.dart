@@ -42,6 +42,12 @@ class _LivingRigState extends State<LivingRigRenderer> with SingleTickerProvider
   final intervals=<int>[];
   bool measured=false;
   bool visible=true,foreground=true,reduced=false;
+  // Audio completion can arrive between tick callbacks, including on a
+  // throttled device. Invalidate the painted mouth immediately.
+  void _restMouth() {
+    pose.jaw = pose.rounded = 0;
+    repaint.value++;
+  }
   void _event(){
     final event=widget.events?.value;
     if(event!=null)director.onEvent(event);
@@ -50,6 +56,7 @@ class _LivingRigState extends State<LivingRigRenderer> with SingleTickerProvider
   void initState(){
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.lips?.addListener(_restMouth);
     director.update(widget.state);
     widget.events?.addListener(_event);
     WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_load();});
@@ -79,7 +86,14 @@ class _LivingRigState extends State<LivingRigRenderer> with SingleTickerProvider
   void didUpdateWidget(LivingRigRenderer oldWidget){
     super.didUpdateWidget(oldWidget);
     director.update(widget.state);
-    if(widget.state!=VoiceState.speaking){pose.jaw=pose.rounded=0;}
+    if (widget.lips != oldWidget.lips) {
+      oldWidget.lips?.removeListener(_restMouth);
+      widget.lips?.addListener(_restMouth);
+      _restMouth();
+    } else if (oldWidget.state == VoiceState.speaking &&
+        widget.state != VoiceState.speaking) {
+      _restMouth();
+    }
     if(widget.tier!=oldWidget.tier){
       fallback=null;
       intervals.clear();
@@ -144,6 +158,7 @@ class _LivingRigState extends State<LivingRigRenderer> with SingleTickerProvider
   @override
   void dispose(){
     WidgetsBinding.instance.removeObserver(this);
+    widget.lips?.removeListener(_restMouth);
     widget.events?.removeListener(_event);
     ticker.dispose();
     image?.dispose();

@@ -797,6 +797,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _out.status.removeListener(_playbackChanged);
     _out.cancel();
     _out.status.dispose();
+    _out.lips.dispose();
     _events.dispose();
     _celebrate.dispose();
     _scroll.dispose();
@@ -2414,6 +2415,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       _phase = _VoicePhase.awake;
     });
     unawaited(_storeVoiceDraft(_entries));
+    _signal(VoiceEventKind.entryCorrected);
     VoiceDiagnostics.log('entry_corrected', {
       'cow': target.cow,
       'liters': litres,

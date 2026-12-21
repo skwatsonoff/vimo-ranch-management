@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 
 enum Viseme { rest, mbp, aa, ei, ai, u, o, tl, sy, kg, vf }
 Viseme shape(String s){
@@ -9,7 +10,7 @@ Viseme shape(String s){
   return Viseme.rest;
 }
 
-class LipSync {
+class LipSync extends ChangeNotifier {
   final clock=Stopwatch();
   final _frames=<Viseme>[];
   Float64List _energy=Float64List(0);
@@ -20,9 +21,11 @@ class LipSync {
   static const _round=[0.0,0.0,0.0,0.0,.1,1.0,.9,0.0,0.0,0.0,0.0];
 
   void stop(){
+    final wasPlaying = playing;
     clock.stop();playing=false;
     current=Viseme.rest;
     jaw=round=energy=0;
+    if (wasPlaying) notifyListeners();
   }
   static Float64List envelope(Uint8List wav){
     if(wav.length<44)return Float64List(0);

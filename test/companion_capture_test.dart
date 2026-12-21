@@ -63,20 +63,39 @@ void main(){
     expect(chunks.fold<int>(0,(s,c)=>s+c.length-44),32000*30+8000*(chunks.length-1));
     expect(joinMilkWords('கண்மணி அஞ்சு','அஞ்சு லிட்டர்'),'கண்மணி அஞ்சு லிட்டர்');
   });
+  testWidgets('final stays during a fast new turn without delaying real partials', (tester) async {
+    Future<void> draw(String text, bool done) => tester.pumpWidget(
+      Directionality(textDirection:TextDirection.ltr, child:MediaQuery(
+        data:const MediaQueryData(),
+        child:Center(child:SizedBox(width:320,child:LiveTranscriptView(
+          words:text,finalWords:done,mode:'நேரலை எழுத்து'))))));
+    await draw('கண்மணி ஐந்து', true);
+    await tester.pump(const Duration(seconds:1));
+    await draw('லட்சுமி   இரண்டு', false);
+    expect(find.text('கண்மணி ஐந்து'), findsOneWidget);
+    expect(find.text('லட்சுமி இரண்டு', findRichText:true), findsOneWidget);
+    await tester.pump(const Duration(milliseconds:1400));
+    expect(find.text('கண்மணி ஐந்து'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds:200));
+    expect(find.text('கண்மணி ஐந்து'), findsNothing);
+    expect(find.text('லட்சுமி இரண்டு',findRichText:true), findsOneWidget);
+  });
   for (final width in [320,390,430]){
     testWidgets('Tamil transcript tail and stable height $width',(tester) async {
       Future<void> draw(String text,bool done) async {
-        await tester.pumpWidget(Directionality(textDirection:TextDirection.ltr,child:MediaQuery(data:const MediaQueryData(),child:SizedBox(width:width.toDouble(),
-          child:LiveTranscriptView(words:text,finalWords:done,mode:'நேரலை எழுத்து')))));
+        await tester.pumpWidget(Directionality(textDirection:TextDirection.ltr,child:MediaQuery(data:const MediaQueryData(),child:Center(child:SizedBox(width:width.toDouble(),
+          child:LiveTranscriptView(words:text,finalWords:done,mode:'நேரலை எழுத்து'))))));
         await tester.pumpAndSettle();
       }
       await draw('கண்மணி',false);
       final h=tester.getSize(find.byType(LiveTranscriptView)).height;
+      expect(tester.getSize(find.byType(LiveTranscriptView)).width,width);
       await draw('${'கண்மணி லிட்டர் '*15}அஞ்சு',true);
       expect(tester.getSize(find.byType(LiveTranscriptView)).height,h);
       final position=tester.state<ScrollableState>(find.byType(Scrollable)).position;
       expect(position.pixels,position.minScrollExtent);
       expect(position.maxScrollExtent,greaterThan(0));
+      expect(find.byType(ShaderMask),findsOneWidget);
       expect(tester.takeException(),isNull);
     });
   }
