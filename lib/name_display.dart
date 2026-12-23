@@ -6,6 +6,21 @@ const _knownNames = {
   'Ponni': 'பொன்னி',
   'Kutty': 'குட்டி',
   'Meena': 'மீனா',
+  // Letters cannot tell ண from ன, ள from ல or a long vowel from a short one:
+  // "Kanmani" came out as கன்மனி, on screen and in VIMO's voice.
+  'Kanmani': 'கண்மணி',
+  'Kannamma': 'கண்ணம்மா',
+  'Mani': 'மணி',
+  'Rani': 'ராணி',
+  'Raja': 'ராஜா',
+  'Radha': 'ராதா',
+  'Valli': 'வள்ளி',
+  'Velli': 'வெள்ளி',
+  'Devi': 'தேவி',
+  'Gomathi': 'கோமதி',
+  'Parvathi': 'பார்வதி',
+  'Kaveri': 'காவேரி',
+  'Muthu': 'முத்து',
 };
 const _taConsonants = {
   'க': 'k',

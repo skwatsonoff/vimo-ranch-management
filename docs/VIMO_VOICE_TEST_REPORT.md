@@ -57,6 +57,23 @@ Flakiness: one new timing check (the endSilence clamp) was too strict on a busy 
 **Interop (`capture_interop_test.cjs`)**
 - Real Dart ↔ real `vimo_mic.js` ↔ fake Google socket: Dart gets `partial:கண்மணி`, then exactly one final sentence and its clip. The sentence path is not used. The token is in the socket URL.
 
+## VIMO's speaking voice (2026-12-23)
+
+| Suite | Result |
+|---|---|
+| `flutter test` (all) | 391 passed |
+| `node test/js/vimo_voice_test.cjs` (new) | 22 passed; with the old `vimo_mic.js`, 5 of them fail |
+| `node test/js/vimo_mic_test.cjs` | 25 passed |
+| `node test/js/capture_interop_test.cjs` | 10 passed (+1: Dart → `vimo_voice.js` → mic recovery) |
+| `node test/js/mic_continuity.cjs` | 4 passed |
+| `node tools/voice_bridge/bridge_test.cjs` | 31 passed |
+| `flutter analyze` | no errors or warnings, 58 infos |
+| `flutter build web --release` | built |
+
+- **Voice, pretend speech engine:** Safari's tap rule, the unlock inside the tap, lost start/end events, missing or failing voices, replacing and stopping a reply, a hidden page.
+- **Microphone, real Chromium:** VIMO's voice mutes the track (WebKit bug 218815) or stops the audio context → the mic is opened again and hears the next sentence. A real interruption, a hidden page or a refused mic still stops at once.
+- **Not verified:** a real iPhone. The iPhone behaviour is imitated from WebKit's source and bug reports.
+
 ## Status by category
 
 | | Items |

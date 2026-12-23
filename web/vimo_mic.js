@@ -29,6 +29,13 @@
 // falls back to batch ("unsent"); if it fails after, it is reported "lost"
 // and the owner says it again. Audio goes out only during speech, never
 // while VIMO speaks (gated), and never after stop, hide or interruption.
+//
+// VIMO's own voice (web/vimo_voice.js): on iOS 27.0 to 27.3 Safari mutes the
+// microphone 1 to 2 seconds after speechSynthesis starts and never unmutes
+// it (WebKit bug 218815). That is not a call and not another app, so while
+// VIMO speaks, or has just spoken, such a loss is only noted, and the
+// microphone is opened again (same grant, same session, no tap) as soon as
+// VIMO is quiet: "recovering", then "recovered". A hidden page always stops.
 (function () {
   'use strict';
 
@@ -46,6 +53,11 @@
   const LIVE_TRAIL_MS = 160;          // more final pieces may follow the first
   const LIVE_BUFFERED_MAX = 1 << 20;  // 1 MiB unsent on the socket: give up
   const LIVE_PARTIAL_MS = 60;         // at most ~16 word updates a second
+  // The microphone after VIMO's own voice.
+  const OWN_VOICE_MS = 2600;          // a loss this soon after it is its doing
+  const REOPEN_TRIES = 3;
+  const REOPEN_MIC_MS = 6000;         // the browser must hand it over by then
+  const REOPEN_FRAMES_MS = 2200;      // and real sound must follow by then
 
   const WORKLET = `
     class VimoTap extends AudioWorkletProcessor {
@@ -73,7 +85,12 @@
   let lastMeter = -100;
   let healthTimer = null;
   let gated = false;
+  let hurt = null;        // why the microphone was lost while VIMO spoke
+  let recovering = false; // it is being opened again now
+  let reopenedAt = -1e9;  // when that last succeeded
+  let tapContext = null;  // the context that already knows the worklet
   const detach = [];      // listeners to remove on release
+  const detachTrack = []; // the same, for this one microphone track
   let screenLock = null;  // keeps the screen on while VIMO AI listens
   let screenWanted = false;
   let endSilenceMs = END_SILENCE_MS; // shorter once the words already make a full entry
@@ -118,10 +135,15 @@
     speechMs = 0;
   }
 
-  function listen(target, name, fn) {
+  function listen(target, name, fn, into) {
     if (!target || typeof target.addEventListener !== 'function') return;
     target.addEventListener(name, fn);
-    detach.push(() => { try { target.removeEventListener(name, fn); } catch (e) {} });
+    (into || detach).push(() => { try { target.removeEventListener(name, fn); } catch (e) {} });
+  }
+
+  // VIMO is speaking now, or was until a moment ago.
+  function ownVoice() {
+    try { return !!(window.vimoVoice && window.vimoVoice.recent(OWN_VOICE_MS)); } catch (e) { return false; }
   }
 
   // Like a video: while VIMO AI listens the screen stays on, so the phone
@@ -148,6 +170,19 @@
     try { if (lock) lock.release().catch(() => {}); } catch (e) {}
   }
 
+  // Lets go of the microphone and its graph, but not of the session.
+  function dropInput() {
+    while (detachTrack.length) detachTrack.pop()();
+    try { if (node && node.port) node.port.onmessage = null; } catch (e) {}
+    try { if (node) node.onaudioprocess = null; } catch (e) {}
+    for (const part of [node, source, sink]) {
+      try { if (part) part.disconnect(); } catch (e) {}
+    }
+    stopTracks(stream);
+    stream = track = source = node = sink = null;
+    resampler = null;
+  }
+
   // Releases every audio resource. Safe to call many times.
   function release() {
     clearInterval(healthTimer);
@@ -157,18 +192,16 @@
     letScreenSleep();
     if (watchdog) { clearTimeout(watchdog); watchdog = null; }
     while (detach.length) detach.pop()();
-    try { if (node && node.port) node.port.onmessage = null; } catch (e) {}
-    try { if (node) node.onaudioprocess = null; } catch (e) {}
-    try { node && node.disconnect(); } catch (e) {}
-    try { source && source.disconnect(); } catch (e) {}
-    try { sink && sink.disconnect(); } catch (e) {}
-    try { stream && stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
+    dropInput();
     try { context && context.state !== 'closed' && context.close(); } catch (e) {}
-    stream = track = context = source = node = sink = null;
+    context = null;
     framesSeen = 0;
     gated = false;
+    hurt = null;
+    recovering = false;
+    reopenedAt = -1e9;
+    tapContext = null;
     resetSpeech();
-    resampler = null;
     uttSeq = 0;
   }
 
@@ -235,7 +268,7 @@
       monitorFrames(myGen);
       setPhase('ready', { sampleRate: context.sampleRate, worklet: !!(node && node.port) });
     }
-    if (phase !== 'ready' || gated) return;
+    if (phase !== 'ready' || gated || recovering) return;
     const f = resample(raw, context.sampleRate);
     const ms = (f.length / RATE) * 1000;
     const level = rms(f);
@@ -606,6 +639,112 @@
     setPhase('interrupted', { reason });
   }
 
+  // The audio was disturbed. By VIMO's own voice: remember it and open the
+  // microphone again once VIMO is quiet. By anything else: interrupted.
+  function disturbed(reason, myGen) {
+    if (myGen !== gen) return;
+    if (phase !== 'ready' || !(recovering || ownVoice() || now() - reopenedAt < OWN_VOICE_MS)) {
+      interrupt(reason, myGen);
+      return;
+    }
+    if (recovering) {
+      // Opening the microphone changes the route and the session by itself;
+      // only the new track says whether it worked.
+      if (reason.startsWith('track-')) hurt = reason;
+      return;
+    }
+    // The phone only moved its sound for VIMO's voice: nothing was lost.
+    if (reason !== 'no-frames' && !inputLost()) return;
+    if (!hurt) emit({ type: 'diag', gen, step: 'own-voice-took-mic', reason });
+    hurt = reason;
+    if (!gated) recover(myGen);
+  }
+
+  function inputLost() {
+    return !track || track.readyState !== 'live' || track.muted || !context || context.state !== 'running';
+  }
+
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  const within = (promise, ms, code) => new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(code)), ms);
+    promise.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
+  });
+
+  // A context that VIMO's voice stopped may start again by itself; if not, a
+  // new one runs without a tap because this page is already capturing.
+  async function runContext(alive) {
+    if (context && context.state !== 'closed' && context.state !== 'running') {
+      try { await within(Promise.resolve(context.resume()), 900, 'context'); } catch (e) { /* replaced below */ }
+    }
+    if (!alive() || (context && context.state === 'running')) return;
+    const old = context;
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    context = new Ctx();
+    watchContext(gen);
+    try { if (old && old.state !== 'closed') old.close(); } catch (e) { /* already gone */ }
+    try { await within(Promise.resolve(context.resume()), 900, 'context'); } catch (e) { /* checked by the caller */ }
+  }
+
+  // Opens the microphone again after VIMO's own voice took it.
+  async function recover(myGen) {
+    if (myGen !== gen || phase !== 'ready' || recovering) return;
+    recovering = true;
+    const since = now();
+    const why = hurt || 'input-lost';
+    const alive = () => myGen === gen && phase === 'ready' && recovering;
+    emit({ type: 'phase', phase: 'recovering', gen, reason: why });
+    resetSpeech();
+    let code = why;
+    for (let attempt = 1; attempt <= REOPEN_TRIES; attempt++) {
+      // VIMO speaks again: its next silence opens the microphone.
+      if (gated) break;
+      hurt = null;
+      try {
+        dropInput();
+        const asked = navigator.mediaDevices.getUserMedia(MIC);
+        let s;
+        try {
+          s = await within(asked, REOPEN_MIC_MS, 'reopen-timeout');
+        } catch (e) {
+          asked.then(stopTracks, () => {}); // too late: never kept
+          throw e;
+        }
+        if (!alive()) { stopTracks(s); return; }
+        stream = s;
+        track = s.getAudioTracks()[0] || null;
+        if (!track || track.readyState !== 'live') throw new Error('no-track');
+        watchTrack(myGen);
+        await runContext(alive);
+        if (!alive()) return;
+        if (!context || context.state !== 'running') throw new Error('context');
+        const before = framesSeen;
+        lastFrame = now();
+        await buildGraph(myGen);
+        const until = now() + REOPEN_FRAMES_MS;
+        while (alive() && !gated && !hurt && now() < until && (framesSeen < before + 2 || track.muted)) await pause(40);
+        if (!alive()) return;
+        if (gated) break;
+        if (hurt || framesSeen < before + 2 || track.muted) throw new Error(hurt || 'no-frames');
+        recovering = false;
+        resetSpeech();
+        reopenedAt = lastFrame = now();
+        emit({ type: 'diag', gen, step: 'reopened', ms: now() - since, attempt, why });
+        emit({ type: 'phase', phase: 'recovered', gen });
+        return;
+      } catch (e) {
+        if (!alive()) return;
+        code = (e && (e.name === 'Error' ? e.message : e.name)) || 'error';
+        emit({ type: 'diag', gen, step: 'reopen-failed', attempt, error: code });
+        if (code === 'NotAllowedError' || code === 'SecurityError') break;
+        await pause(260 * attempt);
+        if (!alive()) return;
+      }
+    }
+    recovering = false;
+    if (gated) { hurt = hurt || why; return; }
+    interrupt('reopen-' + code, myGen);
+  }
+
   function capabilities() {
     const nav = navigator;
     const md = nav.mediaDevices;
@@ -643,8 +782,12 @@
     healthTimer = setInterval(() => {
       if (myGen !== gen || phase !== 'ready') return;
       const reason = interruptionActive();
-      if (reason) { interrupt(reason, myGen); return; }
+      if (reason === 'hidden') { interrupt(reason, myGen); return; }
+      if (recovering) return;
+      if (reason) { disturbed(reason, myGen); return; }
       if (now() - lastFrame < 2400) { attempting = false; return; }
+      if (hurt && gated) return; // opened again once VIMO is quiet
+      if (ownVoice()) { disturbed('no-frames', myGen); return; }
       if (attempting || !track || track.readyState !== 'live' || track.muted ||
           !context || context.state !== 'running') {
         interrupt('no-frames', myGen);
@@ -672,9 +815,13 @@
     let usedWorklet = false;
     if (!fallback && context.audioWorklet && typeof AudioWorkletNode === 'function') {
       try {
-        const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
-        try { await context.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
-        if (myGen !== gen || !context) return;
+        if (tapContext !== context) {
+          const mine = context;
+          const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
+          try { await mine.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+          if (myGen !== gen || !context || context !== mine) return;
+          tapContext = mine;
+        }
         node = new AudioWorkletNode(context, 'vimo-tap', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1 });
         // 128-sample blocks: batch to ~1024 for the speech finder.
         let acc = [];
@@ -706,19 +853,29 @@
     node.connect(sink);
   }
 
-  function watch(myGen) {
-    listen(track, 'mute', () => interrupt('track-muted', myGen));
-    listen(track, 'ended', () => interrupt('track-ended', myGen));
-    listen(context, 'statechange', () => {
-      const s = context && context.state;
+  function watchTrack(myGen) {
+    listen(track, 'mute', () => disturbed('track-muted', myGen), detachTrack);
+    listen(track, 'ended', () => disturbed('track-ended', myGen), detachTrack);
+  }
+
+  function watchContext(myGen) {
+    const mine = context;
+    listen(mine, 'statechange', () => {
+      if (mine !== context) return; // replaced after VIMO's own voice
+      const s = mine.state;
       if (s === 'interrupted' || s === 'closed' || (s === 'suspended' && phase === 'ready')) {
-        interrupt('context-' + s, myGen);
+        disturbed('context-' + s, myGen);
       }
     });
+  }
+
+  function watch(myGen) {
+    watchTrack(myGen);
+    watchContext(myGen);
     const session = navigator.audioSession;
     if (session && 'state' in session) {
       listen(session, 'statechange', () => {
-        if (session.state === 'interrupted' || session.state === 'inactive') interrupt('audio-session-' + session.state, myGen);
+        if (session.state === 'interrupted' || session.state === 'inactive') disturbed('audio-session-' + session.state, myGen);
       });
     }
     listen(document, 'visibilitychange', () => {
@@ -726,7 +883,7 @@
     });
     listen(window, 'pagehide', () => interrupt('pagehide', myGen));
     listen(document, 'freeze', () => interrupt('freeze', myGen));
-    if (navigator.mediaDevices) listen(navigator.mediaDevices, 'devicechange', () => interrupt('route-change', myGen));
+    if (navigator.mediaDevices) listen(navigator.mediaDevices, 'devicechange', () => disturbed('route-change', myGen));
   }
 
   function errorCode(e) {
@@ -745,6 +902,8 @@
       return null;
     }
   }
+
+  const MIC = { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
 
   // Must be called synchronously from a user tap. Resolves 'ready' or
   // rejects with an Error whose message is a short code.
@@ -773,9 +932,8 @@
     holdScreen();
     setPhase('starting');
 
-    const constraints = { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
     let request;
-    try { request = navigator.mediaDevices.getUserMedia(constraints); } catch (e) { request = Promise.reject(e); }
+    try { request = navigator.mediaDevices.getUserMedia(MIC); } catch (e) { request = Promise.reject(e); }
     emit({ type: 'diag', gen: myGen, step: 'getUserMedia-requested' });
 
     return request.then(async (s) => {
@@ -860,6 +1018,9 @@
       gated = !!on;
       resetSpeech();
       emit({ type: 'gate', gen: myGen, on: gated });
+      if (gated || phase !== 'ready' || recovering) return;
+      // VIMO is quiet again: is the microphone still ours?
+      if (hurt || (ownVoice() && (inputLost() || now() - lastFrame > 700))) recover(myGen);
     },
     // Live words: expect a link (call right after start, inside the tap),
     // connect it once the bridge gave a ticket, or cancel it (batch).

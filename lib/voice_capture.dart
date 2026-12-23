@@ -12,6 +12,10 @@
 ///   hidden, app paused, route change) stops capture, discards buffered audio
 ///   and pending transcripts, and waits for an explicit Resume tap. VIMO never
 ///   restarts the microphone by itself after an interruption.
+/// * VIMO's own voice is not an interruption. Where the phone takes the
+///   microphone away for it (Safari on iOS 27.0 to 27.3), the platform opens
+///   it again in the same session once VIMO is quiet: [recovering] is true
+///   for that moment, and the screen does not claim to listen.
 /// * Microphone, speech-to-text and the spoken reply are separate: a missing
 ///   Tamil voice or speech service never blocks the microphone or the text
 ///   reply, and an unavailable speech-to-text service is reported as such.
@@ -369,6 +373,8 @@ class VoiceCaptureController {
   final _levels = StreamController<double>.broadcast();
   final _missed = StreamController<CaptureError>.broadcast();
   final _partials = StreamController<String>.broadcast();
+  final _recoveries = StreamController<bool>.broadcast();
+  bool _recovering = false;
 
   /// Clips of live sentences waiting for their words, by sentence id.
   final Map<int, CapturedSpeech> _liveClips = {};
@@ -424,6 +430,17 @@ class VoiceCaptureController {
   /// only: never acted on.
   Stream<String> get partials => _partials.stream;
 
+  /// The microphone is coming back after VIMO's own voice took it.
+  bool get recovering => _recovering;
+  Stream<bool> get recoveries => _recoveries.stream;
+
+  void _setRecovering(bool on) {
+    if (_disposed || on == _recovering) return;
+    _recovering = on;
+    _log('capture_recovering', {'on': on});
+    _recoveries.add(on);
+  }
+
   /// Whether [generation] is still the live session.
   bool isCurrent(int generation) =>
       !_disposed && generation == _generation && open;
@@ -433,6 +450,7 @@ class VoiceCaptureController {
     _error = error;
     if (next == _phase && error == null) return;
     _phase = next;
+    if (!open) _setRecovering(false);
     _log('capture_phase', {
       'phase': next.name,
       if (error != null) 'error': error.name,
@@ -575,6 +593,10 @@ class VoiceCaptureController {
           when _phase != CapturePhase.connecting &&
               _phase != CapturePhase.error:
         _set(CapturePhase.error, error: captureErrorFromCode(code ?? 'other'));
+      case CapturePhaseEvent(phase: 'recovering'):
+        if (open) _setRecovering(true);
+      case CapturePhaseEvent(phase: 'recovered'):
+        _setRecovering(false);
       case CapturePhaseEvent(phase: 'speech-start'):
         if (_phase == CapturePhase.listening || _phase == CapturePhase.processing) {
           _activity.add(null);
@@ -828,6 +850,7 @@ class VoiceCaptureController {
     await _levels.close();
     await _missed.close();
     await _partials.close();
+    await _recoveries.close();
   }
 }
 

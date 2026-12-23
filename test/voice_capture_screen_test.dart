@@ -88,6 +88,8 @@ void main() {
   late FakeCaptureBackend mic;
   late ScriptedAsr asr;
   late List<String> spoken;
+  /// 0: the phone refuses to speak.
+  var ttsAnswer = 1;
   Future<void> hear(WidgetTester tester, String words) =>
       hearWith(tester, mic, asr, words);
 
@@ -106,7 +108,9 @@ void main() {
       const MethodChannel('flutter_tts'),
       (call) async {
         if (call.method == 'speak') spoken.add('${call.arguments}');
-        return 1;
+        return call.method == 'speak' && ttsAnswer == 0
+            ? throw PlatformException(code: 'tts')
+            : 1;
       },
     );
     await tester.pumpWidget(
@@ -140,9 +144,14 @@ void main() {
         await tester.pump();
         expect(mic.calls, ['start:1']);
         expect(
-          find.textContaining('மைக்குடன் இணைகிறது'),
+          find.bySemanticsLabel('மைக்குடன் இணைகிறது'),
           findsOneWidget,
           reason: 'permission/connecting, not "listening"',
+        );
+        expect(
+          find.textContaining('இணைகிறது'),
+          findsNothing,
+          reason: 'said to screen readers only, never written on screen',
         );
         expect(spoken, isEmpty);
 
@@ -177,15 +186,7 @@ void main() {
           ),
         );
         await settle(tester);
-        expect(
-          find.textContaining('குரல் பதிவு இடைநிறுத்தப்பட்டது'),
-          findsWidgets,
-        );
-        expect(
-          find.textContaining('அழைப்பில்'),
-          findsNothing,
-          reason: 'web cannot know it was a call',
-        );
+        expectNoChatter();
         final before = spoken.length;
         asr.calls.last.complete('கண்மணி அஞ்சு லிட்டர்');
         await settle(tester);
@@ -224,7 +225,13 @@ void main() {
         await hear(tester, 'சாப்பிட்டியா');
         expect(find.text('மீண்டும் கேள்'), findsNothing);
         await hear(tester, 'டிவி போடு');
-        expect(find.textContaining('VIMO AI கேட்பதை நிறுத்தியது'), findsWidgets);
+        expect(find.text('மீண்டும் கேள்'), findsOneWidget);
+        expectNoChatter();
+        expect(
+          find.text('டிவி போடு'),
+          findsOneWidget,
+          reason: 'the conversation stays on screen when listening ends',
+        );
         expect(mic.calls.last, startsWith('stop:'), reason: 'microphone released');
         final sent = asr.calls.length;
         await settle(tester);
@@ -281,7 +288,8 @@ void main() {
         await settle(tester);
         await tester.pump(const Duration(seconds: 45));
         await settle(tester);
-        expect(find.textContaining('VIMO AI ஓய்வில் உள்ளது'), findsWidgets);
+        expect(find.text('மீண்டும் கேள்'), findsOneWidget);
+        expectNoChatter();
         expect(mic.calls.last, startsWith('stop:'));
         await close(tester);
       };
@@ -405,6 +413,51 @@ void main() {
         await close(tester);
       };
 
+  scenarios['dots while the sentence is written down; the words replace them'] =
+      (tester) async {
+        await open(tester);
+        await tapAction(tester);
+        await tester.pump();
+        mic.ready();
+        await settle(tester);
+        mic.speak(1);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byKey(const ValueKey('live-words')), findsOneWidget);
+        expectNoChatter();
+        asr.calls.last.complete('கண்மணி அஞ்சு லிட்டர்');
+        await settle(tester);
+        expect(find.byKey(const ValueKey('live-words')), findsNothing);
+        expect(find.text('கண்மணி அஞ்சு லிட்டர்'), findsOneWidget);
+        await close(tester);
+      };
+
+  scenarios['not understood: VIMO says so aloud; it is written only if the phone is silent'] =
+      (tester) async {
+        for (final answer in [1, 0]) {
+          ttsAnswer = answer;
+          await open(tester);
+          await tapAction(tester);
+          await tester.pump();
+          mic.ready();
+          await settle(tester);
+          mic.speak(1);
+          await tester.pump();
+          asr.calls.last.completeError(
+            const SpeechMissed(CaptureError.recognitionUnavailable),
+          );
+          await settle(tester);
+          await settle(tester);
+          expect(spoken.any((t) => t.startsWith('சரியா கேட்கல')), isTrue);
+          expect(
+            find.textContaining('சரியா கேட்கல'),
+            answer == 1 ? findsNothing : findsOneWidget,
+          );
+          expect(mic.calls.last, 'gate:1:false', reason: 'listening again');
+          await close(tester);
+        }
+        ttsAnswer = 1;
+      };
+
   scenarios['leaving the screen releases the microphone'] = (tester) async {
     await open(tester);
     await tapAction(tester);
@@ -437,7 +490,14 @@ void main() {
         expect(mic.calls, contains('connectLive:1'));
         mic.liveWords(1, 'partial', text: 'கண்மணி');
         await tester.pump(const Duration(milliseconds: 100));
-        expect(find.text('கண்மணி'), findsOneWidget, reason: 'interim words on screen');
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('live-words')),
+            matching: find.text('கண்மணி'),
+          ),
+          findsOneWidget,
+          reason: 'interim words on screen',
+        );
         expect(mic.calls.where((c) => c.startsWith('endSilence')), isEmpty,
             reason: 'no full entry yet: normal pause');
         mic.liveWords(1, 'partial', text: 'கண்மணி அஞ்சு லிட்டர்');
@@ -476,6 +536,23 @@ void main() {
       await entry.value(tester);
     }
   });
+}
+
+/// The words the owner asked to be gone: what VIMO is doing is seen and
+/// heard, not written.
+void expectNoChatter() {
+  for (final words in [
+    'பேசுகிறது',
+    'நிறுத்தியது',
+    'நிறுத்தப்பட்டது',
+    'இடைநிறுத்த',
+    'ஓய்வில்',
+    'அழைப்பில்',
+    'புரிந்துகொள்கிறேன்',
+    'Gemini',
+  ]) {
+    expect(find.textContaining(words), findsNothing, reason: words);
+  }
 }
 
 /// One sentence heard: the fake mic delivers audio, the fake service

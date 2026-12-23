@@ -106,6 +106,13 @@ class SystemSpeechEngine implements VoiceEngine {
       onStatus: _status,
       onError: _error,
       finalTimeout: const Duration(milliseconds: 900),
+      // Chrome on Android repeats the whole sentence in every result
+      // ("மைனா", "மைனா 5", "மைனா 5 லிட்டர்"). Joined, as other browsers
+      // need it, the words would show and count several times.
+      options: [
+        if (kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+          SpeechToText.webDoNotAggregate,
+      ],
     );
     // speech_to_text is one shared object that binds its callbacks only
     // the first time: point them at this engine every time.

@@ -94,6 +94,21 @@ Map<String, String>? preferredTamilVoice(List<dynamic> voices, String choice) {
   return best;
 }
 
+/// What the screen shows of words still being said. Interim recognition of
+/// Tamil sometimes answers in a neighbouring script (Telugu, Malayalam,
+/// Devanagari...); that reads as a mistake, so nothing is shown until Tamil
+/// or English words come. The dialogue never acts on interim words.
+String liveWordsToShow(String words, String locale) {
+  final clean = words.replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (!locale.startsWith('ta')) return clean;
+  return _otherScripts.hasMatch(clean) ? '' : clean;
+}
+
+final _otherScripts = RegExp(
+  '[\u0400-\u04FF\u0590-\u06FF\u0900-\u0963\u0966-\u0B7F'
+  '\u0C00-\u0E7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]',
+);
+
 /// A recognition language VIMO can listen in.
 class VoiceLocale {
   final String id, label, short;
@@ -472,7 +487,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _recognizerWatch?.cancel();
     await _engine?.cancel();
   }
-  final FlutterTts _tts = FlutterTts();
+
+  /// VIMO's voice: web/vimo_voice.js in the browser, the phone's own speech
+  /// plugin in the apps.
+  final VoiceSpeaker _speaker = webSpeaker() ?? PluginSpeaker();
   final ScrollController _scroll = ScrollController();
   late final AnimationController _breath = AnimationController(
     vsync: this,
@@ -501,12 +519,21 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   bool _initialised = false;
   bool _starting = false;
   bool _listeningNow = false;
+
+  /// It is VIMO's turn: the microphone is shut so VIMO never hears itself.
   bool _speaking = false;
+
+  /// VIMO's voice is really heard now: only then does its mouth move.
+  bool _talking = false;
+  bool _greeted = false;
   bool _report = false;
   bool _askingDraft = false;
   DateTime? _retriedAt;
   bool _saving = false;
-  bool _tamilVoice = false;
+
+  /// Whether this phone has a Tamil voice. Null when it does not say: then
+  /// VIMO speaks Tamil and the phone picks the voice by the language.
+  bool? _tamilVoice;
   bool _finishAfterSpeech = false;
   String? _micError;
 
@@ -575,9 +602,6 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   /// code ('capture-denied', ...). Null when nothing is needed.
   String? _captureNeed;
 
-  /// The platform said this was a call (native only; never on the web).
-  bool _captureCall = false;
-
   void _listenTo(VoiceEngine engine) => _engineSubs.addAll([
     engine.results.listen(_onResult),
     engine.statuses.listen(_onStatus),
@@ -606,6 +630,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     // What VIMO learned from the owner's recordings, for this session.
     unawaited(refreshVoiceLessons());
     super.initState();
+    _speaker.arm();
     WidgetsBinding.instance.addObserver(this);
     _entries.addAll(_loadVoiceDraft());
     if (_entries.isNotEmpty) {
@@ -703,7 +728,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     // Audio and readings of unconfirmed sentences never outlive the screen.
     GeminiSpeechToText.forgetReadings();
     if (engine != null) _quietly(engine.dispose);
-    _quietly(_tts.stop);
+    _quietly(_speaker.stop);
+    _speaker.disarm();
     _keepAwake(false);
     _speechEpoch++;
     _recognizerWatch?.cancel();
@@ -758,7 +784,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       _sleep?.cancel();
       _settle?.cancel();
       _quietly(_cancelEar);
-      _quietly(_tts.stop);
+      _quietly(_speaker.stop);
     }
   }
 
@@ -1035,10 +1061,15 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
           setState(() {
             if (cleared) _partial = '';
           });
+          if (phase == CapturePhase.processing) _toNewest();
         }
       }));
       _engineSubs.add(controller.activity.listen((_) => _voiceActivity()));
       _engineSubs.add(controller.missed.listen((_) => _onMissed()));
+      // The microphone comes back after VIMO's own voice: the bars wait.
+      _engineSubs.add(controller.recoveries.listen((_) {
+        if (mounted) setState(() {});
+      }));
     }
     // The Tamil speaking voice is separate: failing to find one leaves
     // text replies and the microphone working.
@@ -1079,11 +1110,13 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _offTopic = 0;
     _consumed = '';
     _quickChecked = '';
+    // Both inside this tap: Safari lets VIMO speak later only if its voice
+    // was unlocked here, and opens the microphone only from here.
+    _speaker.unlock();
     controller.startFromTap();
     VoiceDiagnostics.log('capture_tap', {'need': need});
     setState(() {
       _captureNeed = null;
-      _captureCall = false;
       _micError = null;
     });
     _running = true;
@@ -1098,6 +1131,14 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         // The tap is the wake word: no "Hey Vimo" needed (and no Gemini
         // calls just to listen for it).
         _wake(silent: true);
+        if (_greeted) {
+          _say(
+            const _Say('கேட்கிறேன். சொல்லுங்க.', 'Ketkiren. Sollunga.', 'Listening. Go on.'),
+            show: false,
+          );
+          return;
+        }
+        _greeted = true;
         _say(const _Say(
           'கேட்கிறேன். மாடும் லிட்டரும் சொல்லுங்க.',
           'Ketkiren. Maadum litre-um sollunga.',
@@ -1111,12 +1152,12 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   /// Stops everything that belongs to the interrupted session: speech,
   /// pending Gemini answers, timers. Confirmed entries stay.
-  void _onCaptureStopped(String need, {bool call = false}) {
+  void _onCaptureStopped(String need) {
     _running = false;
     _restart?.cancel();
     _settle?.cancel();
     _sleep?.cancel();
-    _quietly(_tts.stop);
+    _quietly(_speaker.stop);
     _speechEpoch++;
     _speech = Future.value();
     _geminiGeneration++;
@@ -1127,44 +1168,36 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     if (!mounted) return;
     setState(() {
       _captureNeed = need;
-      _captureCall = call;
       _listeningNow = false;
       _speaking = false;
+      _talking = false;
       _partial = '';
       _level.value = 0;
     });
   }
 
   Future<void> _setupVoice() async {
-    try {
-      await _tts.awaitSpeakCompletion(true).timeout(const Duration(seconds: 1));
-      const setup = Duration(seconds: 1);
-      await _tts.setPitch(1.0).timeout(setup);
-      await _tts.setVolume(1.0).timeout(setup);
-      final available = await _tts.isLanguageAvailable('ta-IN').timeout(setup);
-      _tamilVoice = available == true || available == 1;
-      await _chooseSpeaker();
-    } catch (_) {
-      _tamilVoice = false;
-    }
+    final known = await _speaker.speaks('ta-IN');
+    if (!mounted) return;
+    _tamilVoice = known;
+    await _chooseSpeaker();
   }
 
   Future<void> _chooseSpeaker() async {
-    try {
-      final voices = await _tts.getVoices.timeout(const Duration(milliseconds: 650));
-      if (!mounted || voices is! List) return;
-      _speakerNames = {
-        for (final v in voices.whereType<Map>())
-          if (preferredTamilVoice([v], '') != null) '${v['name']}',
-      }.toList();
-      final best = preferredTamilVoice(voices, settingText(accountSetting('vimoTamilSpeaker'), ''));
-      if (best != null) {
-        _tamilSpeaker = best;
-        _tamilVoice = true;
-      }
-    } catch (_) {
-      // Safari may populate the list only after the first gesture.
-    }
+    // Safari may fill the list only after the first tap.
+    final voices = await _speaker.voices();
+    if (!mounted || voices.isEmpty) return;
+    _speakerNames = {
+      for (final v in voices)
+        if (preferredTamilVoice([v], '') != null) '${v['name']}',
+    }.toList();
+    final best = preferredTamilVoice(
+      voices,
+      settingText(accountSetting('vimoTamilSpeaker'), ''),
+    );
+    if (best == null) return;
+    _tamilSpeaker = best;
+    _tamilVoice = true;
   }
 
   void _keepAwake(bool on) =>
@@ -1276,7 +1309,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       VoiceDiagnostics.log('capture_error', {'code': message});
       final controller = _capture?.controller;
       if (message == CaptureEngineCodes.interrupted) {
-        _onCaptureStopped('resume', call: controller?.interruption?.isCall ?? false);
+        _onCaptureStopped('resume');
       } else if (message == CaptureEngineCodes.needsTap) {
         // Safari's extra tap, or a timer asked to listen with no live mic.
         final p = controller?.phase;
@@ -1384,6 +1417,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         _hear.forward(from: 0);
       }
       setState(() => _partial = words);
+      _toNewest();
       _pendingAlternatives = alternatives;
       _settle?.cancel();
       _settle = Timer(
@@ -1412,6 +1446,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     }
     if (words.length > _partial.length) _hear.forward(from: 0);
     setState(() => _partial = words);
+    _toNewest();
     // A full entry in the words so far (a sure cow and one amount): end
     // the sentence after a shorter pause. Anything else keeps the normal
     // pause, so people who stop to think are not cut off.
@@ -1432,6 +1467,19 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
           !c.correction;
       if (full) controller.quickEnd();
     } catch (_) {}
+  }
+
+  /// The owner's own sentence as it is being said or written down, or null
+  /// when there is none. Empty text: heard, the words are still coming.
+  String? get _liveWords {
+    if (_speaking || _report || _captureNeed != null) return null;
+    if (_partial.isEmpty) return _thinking || _geminiBusy ? '' : null;
+    // Asleep, talk nearby is not for VIMO: only "Hey Vimo" shows.
+    if (_phase == _VoicePhase.sleeping &&
+        !parseVoiceCommand(voiceRewrite(_partial), const []).wake) {
+      return null;
+    }
+    return liveWordsToShow(_partial, _locale);
   }
 
   /// One finished sentence: act on it once, then listen afresh.
@@ -1464,29 +1512,77 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   }
 
   /// Queues [say]: speaking stops the microphone (so VIMO never hears itself)
-  /// and listening resumes when the voice ends.
-  void _say(_Say say, {bool show = true}) {
+  /// and listening resumes when the voice ends. [show] writes it in the
+  /// conversation too; [showIfSilent] only when the voice could not say it.
+  void _say(_Say say, {bool show = true, bool showIfSilent = false}) {
     final text = _tamilReplies ? say.ta : say.en;
     VoiceDiagnostics.log('reply', {'text': say.en, 'phase': _phase.name});
     if (show) _line(_LineKind.vimo, text);
-    final spoken = _tamilReplies
-        ? (_tamilVoice ? say.ta : say.tanglish)
-        : say.en;
-    final language = _tamilReplies && _tamilVoice
-        ? 'ta-IN'
-        : (_locale.startsWith('hi') ? 'hi-IN' : 'en-IN');
     final epoch = _speechEpoch;
     _speech = _speech.then((_) async {
-      if (!mounted || epoch != _speechEpoch) return;
-      if (_tamilReplies && _tamilSpeaker == null) await _chooseSpeaker();
       if (!mounted || epoch != _speechEpoch || !_foreground) return;
-      final tamil = _tamilReplies && _tamilVoice;
-      await _speakNow(tamil ? say.ta : spoken, tamil ? 'ta-IN' : language);
+      final heard = await _speakNow(say);
+      if (showIfSilent && !heard && mounted && epoch == _speechEpoch) {
+        _line(_LineKind.vimo, text);
+      }
     });
   }
 
-  Future<void> _speakNow(String text, String language) async {
-    if (!mounted) return;
+  /// Says [say] in the owner's language. True when it was heard.
+  Future<bool> _voice(_Say say) async {
+    final watch = Stopwatch()..start();
+    var heard = false;
+    void started() {
+      heard = true;
+      if (mounted && _speaking && !_talking) setState(() => _talking = true);
+    }
+
+    Future<SpeakOutcome> attempt(
+      String text,
+      String language, [
+      Map<String, String>? voice,
+    ]) async {
+      heard = false;
+      final outcome = await _speaker.speak(
+        text,
+        language: language,
+        voice: voice,
+        onStart: started,
+      );
+      // The apps announce the start before the phone answers: a refusal
+      // means nothing was heard after all.
+      if (outcome == SpeakOutcome.failed || outcome == SpeakOutcome.blocked) {
+        heard = false;
+        if (mounted && _talking) setState(() => _talking = false);
+      }
+      // How it went, never the words: tells a silent phone from a slow one.
+      VoiceDiagnostics.log('voice_reply', {
+        'language': language,
+        'outcome': outcome.name,
+        'heard': heard,
+        'ms': watch.elapsedMilliseconds,
+      });
+      return outcome;
+    }
+
+    if (!_tamilReplies) {
+      await attempt(say.en, _locale.startsWith('hi') ? 'hi-IN' : 'en-IN');
+      return heard;
+    }
+    if (_tamilVoice != false) {
+      if (_tamilSpeaker == null) unawaited(_chooseSpeaker());
+      final outcome = await attempt(say.ta, 'ta-IN', _tamilSpeaker);
+      if (outcome != SpeakOutcome.failed) return heard;
+      if (!mounted || !_running || !_foreground) return false;
+    }
+    // No Tamil voice on this phone: the same words, written for an Indian
+    // English voice.
+    await attempt(say.tanglish, 'en-IN');
+    return heard;
+  }
+
+  Future<bool> _speakNow(_Say say) async {
+    if (!mounted) return false;
     if (!_running) {
       // The microphone is off (a permission or speech service problem):
       // nothing is spoken, but Finish must still open the report.
@@ -1494,7 +1590,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         _finishAfterSpeech = false;
         _openReport();
       }
-      return;
+      return false;
     }
     final epoch = _speechEpoch;
     bool current() => mounted && _speechEpoch == epoch && _running && !_report;
@@ -1507,41 +1603,26 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     try {
       await _cancelEar().timeout(const Duration(seconds: 1));
     } catch (_) {}
-    if (!current()) return;
+    if (!current()) return false;
+    var heard = false;
     try {
-      const setup = Duration(milliseconds: 750);
-      await _tts.setLanguage(language).timeout(setup);
-      if (language == 'ta-IN' && _tamilSpeaker != null) {
-        try {
-          await _tts.setVoice(_tamilSpeaker!).timeout(setup);
-        } catch (_) {
-          _tamilSpeaker = null;
-        }
-      }
-      await _tts.setSpeechRate(kIsWeb ? .96 : .48).timeout(setup);
-      if (!current()) return;
-      if (!_foreground) throw StateError('Voice screen hidden');
-      final limit = Duration(
-        milliseconds: (1600 + text.length * 95).clamp(2200, 12000),
-      );
-      await _tts.speak(text).timeout(limit);
-    } on TimeoutException {
-      if (current()) _quietly(_tts.stop);
+      heard = await _voice(say);
     } catch (error) {
-      VoiceDiagnostics.log('tts_error', {
-        'language': language,
-        'error': '$error',
-      });
+      VoiceDiagnostics.log('tts_error', {'error': '$error'});
     }
-    await Future.delayed(const Duration(milliseconds: 220));
-    if (!current()) return;
+    if (!current()) return heard;
+    setState(() => _talking = false);
+    // The room goes quiet before VIMO listens again.
+    await Future.delayed(const Duration(milliseconds: 200));
+    if (!current()) return heard;
     setState(() => _speaking = false);
     if (_finishAfterSpeech) {
       _finishAfterSpeech = false;
       _openReport();
-      return;
+      return heard;
     }
     _scheduleListen(const Duration(milliseconds: 60));
+    return heard;
   }
 
   // --- conversation --------------------------------------------------------------
@@ -1549,13 +1630,19 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   void _line(_LineKind kind, String text, {String? entryId}) {
     if (!mounted) return;
     setState(() => _lines.add(_Line(kind, text, entryId: entryId)));
+    _toNewest();
+  }
+
+  /// Keeps the newest line in view.
+  void _toNewest() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scroll.hasClients) {
-        _scroll.animateTo(
-          _scroll.position.maxScrollExtent,
-          duration: Motion.medium,
-          curve: Motion.settle,
-        );
+      if (!mounted || !_scroll.hasClients) return;
+      final end = _scroll.position.maxScrollExtent;
+      if ((end - _scroll.offset).abs() < 1) return;
+      if (Motion.reduced(context)) {
+        _scroll.jumpTo(end);
+      } else {
+        _scroll.animateTo(end, duration: Motion.medium, curve: Motion.settle);
       }
     });
   }
@@ -2608,6 +2695,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         'Sariya ketkala. Innoru thadava sollunga.',
         'I didn\'t catch that. Please say it again.',
       ),
+      show: false,
+      showIfSilent: true,
     );
   }
 
@@ -2657,6 +2746,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     setState(() {
       _report = true;
       _phase = _VoicePhase.sleeping;
+      _speaking = false;
+      _talking = false;
       _partial = '';
     });
   }
@@ -2777,6 +2868,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   }
 
   void _tapOrb() {
+    _speaker.unlock();
     if (_captureNeed != null && _capture != null) {
       if (!_captureNeed!.startsWith(CaptureEngineCodes.prefix) ||
           _captureNeed!.startsWith('paused-') ||
@@ -2813,7 +2905,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       return;
     }
     if (_speaking) {
-      _quietly(_tts.stop);
+      _quietly(_speaker.stop);
       return;
     }
     if (_phase == _VoicePhase.sleeping) {
@@ -3144,93 +3236,88 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   // --- live view -----------------------------------------------------------------
 
-  String get _statusText {
-    if (_micError != null) return _micError!;
-    final capture = _capture?.controller;
-    if (capture != null) {
-      switch (capture.phase) {
-        case CapturePhase.idle:
-          return bi('Tap Start listening', '"கேட்கத் தொடங்கு" தட்டுங்கள்');
-        case CapturePhase.connecting:
-          return bi('Connecting to the microphone… Choose Allow if asked.', 'மைக்குடன் இணைகிறது… கேட்டால் "Allow" தேர்வு செய்யுங்கள்.');
-        case CapturePhase.needsTap:
-          return bi('Microphone ready. Tap once more to start.', 'மைக் தயார். தொடங்க இன்னும் ஒருமுறை தட்டுங்கள்.');
-        case CapturePhase.processing:
-          return bi('Understanding what you said…', 'நீங்கள் சொன்னதைப் புரிந்துகொள்கிறேன்…');
-        case CapturePhase.interrupted:
-          return _captureCall
-              ? bi("You're in a call", 'நீங்கள் அழைப்பில் இருக்கிறீர்கள்')
-              : bi('Voice paused — your microphone may be in use', 'குரல் பதிவு இடைநிறுத்தப்பட்டது — மைக் வேறு பயன்பாட்டில் இருக்கலாம்');
-        case CapturePhase.stopped:
-          return bi('Stopped', 'நிறுத்தப்பட்டது');
-        default:
-          break;
-      }
+  /// What VIMO is doing, for screen readers only. On screen the mascot, the
+  /// bars and the conversation say it without words.
+  String get _spokenStatus {
+    if (_captureNeed != null || _micError != null || _speaking) return '';
+    if (_capture?.controller.phase == CapturePhase.connecting || !_initialised) {
+      return bi('Connecting to the microphone', 'மைக்குடன் இணைகிறது');
     }
-    if (!_initialised) {
-      return bi('Starting the microphone…', 'மைக் தயாராகிறது…');
+    if (_thinking || _geminiBusy) {
+      return bi('Understanding what you said', 'நீங்கள் சொன்னதைப் புரிந்துகொள்கிறேன்');
     }
-    if (_speaking) return bi('VIMO is speaking…', 'VIMO பேசுகிறது…');
-    if (_thinking) {
-      return bi(
-        'Understanding what you said…',
-        'நீங்கள் சொன்னதைப் புரிந்துகொள்கிறேன்…',
-      );
-    }
-    return switch (_phase) {
-      _VoicePhase.sleeping => bi('Say "Hey Vimo"', '"ஹே விமோ" சொல்லுங்க'),
-      _VoicePhase.awake => bi(
-        'Listening… say cow and litres',
-        'கேட்கிறேன்… மாடும் லிட்டரும் சொல்லுங்க',
-      ),
-      _VoicePhase.askCow => bi('Which cow?', 'எந்த மாடு?'),
-      _VoicePhase.askLitres => bi('How many litres?', 'எத்தனை லிட்டர்?'),
-      _VoicePhase.confirmAdd || _VoicePhase.confirmUndo => bi(
-        'Say yes or no',
-        '"ஆமா" அல்லது "வேண்டாம்" சொல்லுங்க',
-      ),
-    };
+    return '';
   }
+
+  bool get _connecting =>
+      _capture?.controller.phase == CapturePhase.connecting;
 
   Widget _liveView() {
     final total = _entries.fold<double>(0, (s, e) => s + e.litres);
     final cows = _entries.map((e) => e.cow).toSet().length;
+    final live = _liveWords;
+    final deaf = _capture?.controller.recovering ?? false;
+    final need = _captureNeed;
+    final start = _connecting || (need != null && _CaptureCard.plain(need));
+    // Before the first words VIMO stands at the golden section; it moves up
+    // to make room as soon as the conversation begins.
+    final quiet = start && _lines.isEmpty && live == null;
     return Column(
       key: const ValueKey('live'),
       children: [
         const SizedBox(height: Space.s12),
+        TweenAnimationBuilder<double>(
+          tween: Tween(end: quiet ? 1 : 0),
+          duration: Motion.reduced(context) ? Duration.zero : Motion.medium,
+          curve: Motion.settle,
+          builder: (_, t, child) => t < .01
+              ? const SizedBox.shrink()
+              : Expanded(flex: (382 * t).ceil(), child: child!),
+          child: const SizedBox.shrink(),
+        ),
         _VoiceOrb(
           animation: _breath,
           celebration: _celebrate,
-          replay: _captureNeed != null && !_running,
-          thinking: _thinking || _geminiBusy,
+          replay: need != null && !_running,
+          thinking: _thinking || _geminiBusy || _connecting,
           hearing: _hear,
           phase: _phase,
-          speaking: _speaking,
-          listening: _listeningNow,
+          speaking: _talking,
+          listening: _listeningNow && !deaf,
           error: _micError != null,
           level: _level,
           onTap: _tapOrb,
         ),
-        _ListeningBars(
-          breath: _breath,
-          hearing: _hear,
-          active:
-              _captureNeed == null && _micError == null &&
-              (_speaking ||
-                  _phase != _VoicePhase.sleeping ||
-                  _partial.isNotEmpty),
-          speaking: _speaking,
-          level: _level,
+        Semantics(
+          container: true,
+          liveRegion: true,
+          label: _spokenStatus,
+          child: _ListeningBars(
+            breath: _breath,
+            hearing: _hear,
+            active:
+                need == null && _micError == null &&
+                (_talking ||
+                    (!_speaking && !deaf && !_connecting &&
+                        (_phase != _VoicePhase.sleeping || live != null))),
+            speaking: _talking,
+            level: _level,
+          ),
         ),
         const SizedBox(height: Space.s8),
-        if (_captureNeed != null)
+        if (start)
+          _CaptureStart(
+            need: need ?? 'start',
+            busy: _connecting,
+            onTap: _tapCapture,
+            onType: canRecordEntries ? () => unawaited(_typeInstead()) : null,
+          )
+        else if (need != null)
           Flexible(
-            flex: 3,
+            flex: 3 * 618,
             child: SingleChildScrollView(
               child: _CaptureCard(
-                need: _captureNeed!,
-                call: _captureCall,
+                need: need,
                 onTap: _tapCapture,
                 onType: canRecordEntries ? () => unawaited(_typeInstead()) : null,
               ),
@@ -3239,6 +3326,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         else if (_micProblem != null)
           // The help card scrolls on small phones instead of overflowing.
           Flexible(
+            flex: 618,
             child: SingleChildScrollView(
               child: _MicProblemCard(
                 message: _micError ?? '',
@@ -3253,64 +3341,50 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
               ),
             ),
           )
-        else
+        else if (_micError != null)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: Space.s24),
-            child: AnimatedSwitcher(
-              duration: Motion.short,
-              child: Text(
-                _statusText,
-                key: ValueKey(_statusText),
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: _micError != null ? 15 : Gold.t16 + 1,
-                  fontWeight: FontWeight.w700,
-                  color: _micError != null ? Ink.redText : Ink.navy,
-                ),
-              ),
-            ),
-          ),
-        SizedBox(
-          height: Space.s32 + Space.s8,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(
-              Space.s24,
-              Space.s8,
-              Space.s24,
-              0,
-            ),
             child: Text(
-              _partial,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
+              _micError!,
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 15,
-                fontStyle: FontStyle.italic,
-                color: Ink.muted,
+                height: 1.4,
+                fontWeight: FontWeight.w600,
+                color: Ink.redText,
               ),
             ),
           ),
-        ),
         if (_phase == _VoicePhase.askCow ||
             _phase == _VoicePhase.askLitres ||
             _phase == _VoicePhase.confirmAdd)
-          _milkClarificationChoices(),
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s8),
+            child: _milkClarificationChoices(),
+          ),
         Expanded(
-          child: _captureNeed != null
+          flex: 618,
+          child: _lines.isEmpty && live == null
               ? const SizedBox.shrink()
-              : _lines.isEmpty
-              ? _VoiceHelp(tamil: _tamilReplies)
-              : ListView.builder(
-                  controller: _scroll,
-                  padding: const EdgeInsets.fromLTRB(
-                    Space.s16,
-                    Space.s8,
-                    Space.s16,
-                    Space.s16,
+              : _SoftEdges(
+                  child: ListView.builder(
+                    controller: _scroll,
+                    padding: const EdgeInsets.fromLTRB(
+                      Space.s16,
+                      _SoftEdges.depth - Space.s8,
+                      Space.s16,
+                      _SoftEdges.depth,
+                    ),
+                    itemCount: _lines.length + (live == null ? 0 : 1),
+                    itemBuilder: (context, i) => i < _lines.length
+                        ? _lineView(_lines[i])
+                        : _MyWords(
+                            key: const ValueKey('live-words'),
+                            text: live!,
+                            live: true,
+                            clock: _breath,
+                          ),
                   ),
-                  itemCount: _lines.length,
-                  itemBuilder: (context, i) => _lineView(_lines[i]),
                 ),
         ),
         Padding(
@@ -3474,49 +3548,12 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         );
       case _LineKind.me:
         // Tap what VIMO heard to teach it what was really said.
-        return Align(
-          alignment: AlignmentDirectional.centerEnd,
-          child: Semantics(
-            button: true,
-            hint: bi('Improve VIMO', 'VIMO-வை மேம்படுத்து'),
-            child: GestureDetector(
-              onTap: () => unawaited(_improve(line.text)),
-              child: Container(
-                margin: const EdgeInsets.only(top: Space.s8, left: Space.s48),
-                padding: const EdgeInsets.fromLTRB(
-                  Space.s16,
-                  Space.s12,
-                  Space.s12,
-                  Space.s12,
-                ),
-                decoration: ShapeDecoration(
-                  shape: const SquircleBorder(radius: Gold.r21),
-                  color: Ink.tint,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        line.text,
-                        style: const TextStyle(
-                          fontSize: 16,
-                          height: 1.3,
-                          color: Colors.white,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: Space.s8),
-                    Icon(
-                      CupertinoIcons.pencil,
-                      size: 14,
-                      color: Colors.white.withValues(alpha: .7),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+        return Semantics(
+          button: true,
+          hint: bi('Improve VIMO', 'VIMO-வை மேம்படுத்து'),
+          child: GestureDetector(
+            onTap: () => unawaited(_improve(line.text)),
+            child: _MyWords(text: line.text),
           ),
         );
       case _LineKind.vimo:
@@ -3533,9 +3570,11 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
               ),
               child: Text(
                 line.text,
+                strutStyle: const StrutStyle(fontSize: 16, height: 1.5),
                 style: TextStyle(
                   fontSize: 16,
-                  height: 1.3,
+                  height: 1.5,
+                  letterSpacing: 0,
                   color: Ink.navy,
                   fontWeight: FontWeight.w500,
                 ),
@@ -3578,13 +3617,18 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 16,
+                          letterSpacing: 0,
                           fontWeight: FontWeight.w700,
                           color: Ink.navy,
                         ),
                       ),
                       Text(
                         '${bi('Added', 'சேர்க்கப்பட்டது')} · ${_clock(entry.at)}',
-                        style: TextStyle(fontSize: 13, color: Ink.muted),
+                        style: TextStyle(
+                          fontSize: 13,
+                          letterSpacing: 0,
+                          color: Ink.muted,
+                        ),
                       ),
                     ],
                   ),
@@ -4104,93 +4148,119 @@ class _SecondaryPill extends StatelessWidget {
   );
 }
 
-/// How to talk to VIMO, shown before the first sentence.
-class _VoiceHelp extends StatelessWidget {
-  final bool tamil;
-  const _VoiceHelp({required this.tamil});
+/// What the owner said: the same bubble while the words come in and once
+/// they are final, so a sentence never jumps, blinks or shows twice.
+class _MyWords extends StatelessWidget {
+  final String text;
+
+  /// Still being said or written down: dots until the first words come.
+  final bool live;
+  final Animation<double>? clock;
+  const _MyWords({super.key, required this.text, this.live = false, this.clock});
 
   @override
   Widget build(BuildContext context) {
-    final steps = tamil
-        ? const [
-            ('1', '"ஹே விமோ"', 'VIMO "ம்ம்?" என்று கேட்கும்'),
-            ('2', '"மைனா 5 லிட்டர்"', 'அல்லது "Maina add 5 litre"'),
-            ('3', '"முடிஞ்சது"', 'அறிக்கை வரும்; திருத்தி சேமிக்கலாம்'),
-          ]
-        : const [
-            ('1', '"Hey Vimo"', 'VIMO answers "Hmm?"'),
-            ('2', '"Maina 5 litre"', 'or "add 5 litre for Maina"'),
-            ('3', '"Finish"', 'see the report, edit, then save'),
-          ];
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(
-        Space.s20,
-        Space.s8,
-        Space.s20,
-        Space.s16,
-      ),
-      children: [
-        Glass(
-          radius: Gold.r27,
-          padding: const EdgeInsets.all(Space.s16),
-          child: Column(
-            children: [
-              for (final s in steps)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: Space.s8),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: Space.s32,
-                        height: Space.s32,
-                        alignment: Alignment.center,
-                        decoration: ShapeDecoration(
-                          shape: const CircleBorder(),
-                          color: Ink.tint,
-                        ),
-                        child: Text(
-                          s.$1,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: Space.s12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              s.$2,
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                                color: Ink.navy,
-                              ),
-                            ),
-                            Text(
-                              s.$3,
-                              style: TextStyle(fontSize: 13, color: Ink.muted),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+    return Align(
+      alignment: AlignmentDirectional.centerEnd,
+      child: Container(
+        margin: const EdgeInsets.only(top: Space.s8, left: Space.s48),
+        padding: const EdgeInsets.fromLTRB(
+          Space.s16,
+          Space.s12,
+          Space.s16,
+          Space.s12,
+        ),
+        decoration: ShapeDecoration(
+          shape: const SquircleBorder(radius: Gold.r21),
+          color: Ink.tint,
+        ),
+        child: text.isEmpty
+            ? _WordsComing(clock: clock)
+            : Text(
+                text,
+                // Tamil vowel signs and the pulli reach above and below the
+                // line: 1.5 keeps every stroke clear of the next line.
+                strutStyle: const StrutStyle(fontSize: 16, height: 1.5),
+                style: TextStyle(
+                  fontSize: 16,
+                  height: 1.5,
+                  // The app tightens Latin letters; Tamil letters would touch.
+                  letterSpacing: 0,
+                  color: Colors.white.withValues(alpha: live ? .86 : 1),
+                  fontWeight: FontWeight.w500,
                 ),
-            ],
+              ),
+      ),
+    );
+  }
+}
+
+/// Lets the conversation fade out under the mascot and above the totals, so
+/// a scrolled line is never cut through its letters.
+class _SoftEdges extends StatelessWidget {
+  static const double depth = Space.s16;
+  final Widget child;
+  const _SoftEdges({required this.child});
+
+  @override
+  Widget build(BuildContext context) => ShaderMask(
+    blendMode: BlendMode.dstIn,
+    shaderCallback: (rect) {
+      final edge = rect.height <= depth * 3 ? 0.0 : depth / rect.height;
+      return LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          edge == 0 ? Colors.black : Colors.transparent,
+          Colors.black,
+          Colors.black,
+          edge == 0 ? Colors.black : Colors.transparent,
+        ],
+        stops: [0, edge, 1 - edge, 1],
+      ).createShader(rect);
+    },
+    child: child,
+  );
+}
+
+/// Three quiet dots: VIMO heard the sentence and is writing it down.
+class _WordsComing extends StatelessWidget {
+  final Animation<double>? clock;
+  const _WordsComing({this.clock});
+
+  Widget _dots(double t) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      for (int i = 0; i < 3; i++) ...[
+        if (i > 0) const SizedBox(width: Space.s4 + 1),
+        Container(
+          width: Space.s8,
+          height: Space.s8,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: Colors.white.withValues(
+              alpha: .42 + .52 * (.5 + .5 * math.sin(t * math.pi * 4 - i * .9)),
+            ),
           ),
         ),
-        const SizedBox(height: Space.s12),
-        Text(
-          tamil
-              ? 'போனை சட்டைப் பையில் வைக்கலாம்; திரை அணையாது. "வேண்டாம்" அல்லது "cancel" சொன்னால் கடைசி பதிவை நீக்கலாம்.'
-              : 'Keep the phone in your pocket; the screen stays on. Say "cancel" to remove the last entry.',
-          textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 13, color: Ink.muted, height: 1.4),
-        ),
       ],
+    ],
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final clock = this.clock;
+    return SizedBox(
+      // One line of words high, so the bubble keeps its size.
+      height: Space.s24,
+      child: clock == null || Motion.reduced(context)
+          ? _dots(.4)
+          : RepaintBoundary(
+              child: AnimatedBuilder(
+                animation: clock,
+                builder: (_, _) => _dots(clock.value),
+              ),
+            ),
     );
   }
 }
@@ -4659,57 +4729,94 @@ class _MicProblemCard extends StatelessWidget {
   }
 }
 
-/// What the owner can do now on the capture path: start, resume after an
-/// interruption, Safari's extra tap, or why voice cannot run (with Manual
-/// Entry always one tap away).
-class _CaptureCard extends StatelessWidget {
+/// Start, go on, or Safari's extra tap: one button and Manual Entry, no
+/// explanations. The width is 144 × φ, the height one comfortable thumb.
+class _CaptureStart extends StatelessWidget {
   final String need;
-  final bool call;
+
+  /// The microphone is being opened (the phone may be asking).
+  final bool busy;
   final VoidCallback onTap;
   final VoidCallback? onType;
-  const _CaptureCard({
+  const _CaptureStart({
     required this.need,
-    required this.call,
+    required this.busy,
     required this.onTap,
     required this.onType,
   });
 
-  static (String, String, String?, IconData) _text(String need, bool call) => switch (need) {
-    'start' => (
-      bi('Voice milk entry', 'குரல் பால் பதிவு'),
-      bi('Tap Start listening and say the cow and litres, e.g. "${exampleCowName()} 5 litres". If the iPhone asks, choose Allow.',
-          'கேட்கத் தொடங்கு தட்டி மாடும் லிட்டரும் சொல்லுங்கள், உ.தா. "${tamilCowName(exampleCowName())} அஞ்சு லிட்டர்". iPhone கேட்டால் Allow தேர்வு செய்யுங்கள்.'),
-      bi('Start listening', 'கேட்கத் தொடங்கு'),
-      CupertinoIcons.mic_fill,
-    ),
-    'resume' => (
-      call ? bi("You're in a call", 'நீங்கள் அழைப்பில் இருக்கிறீர்கள்')
-           : bi('Voice paused — your microphone may be in use', 'குரல் பதிவு இடைநிறுத்தப்பட்டது — மைக் வேறு பயன்பாட்டில் இருக்கலாம்'),
-      bi('Nothing was recorded or saved from that moment. Entries you already confirmed are kept. When you are ready, tap Resume listening.',
-          'அந்த நேரத்தில் எதுவும் பதிவாகவோ சேமிக்கப்படவோ இல்லை. நீங்கள் உறுதிசெய்த பதிவுகள் அப்படியே உள்ளன. தயாரானதும் "மீண்டும் கேள்" தட்டுங்கள்.'),
-      bi('Resume listening', 'மீண்டும் கேள்'),
-      CupertinoIcons.pause_circle_fill,
-    ),
-    'paused-offtopic' => (
-      bi('VIMO AI stopped listening', 'VIMO AI கேட்பதை நிறுத்தியது'),
-      bi('It heard talk that was not a milk entry, so it stopped to save your free Gemini limit. Tap Resume listening and say the cow and litres.',
-          'பால் பதிவு அல்லாத பேச்சு கேட்டதால், உங்கள் இலவச Gemini வரம்பைக் காக்க நிறுத்தியது. "மீண்டும் கேள்" தட்டி மாடும் லிட்டரும் சொல்லுங்கள்.'),
-      bi('Resume listening', 'மீண்டும் கேள்'),
-      CupertinoIcons.pause_circle_fill,
-    ),
-    'paused-idle' => (
-      bi('VIMO AI is resting', 'VIMO AI ஓய்வில் உள்ளது'),
-      bi('No milk entry for a while, so it stopped listening. Entries you confirmed are kept. Tap Resume listening for the next cow.',
-          'சிறிது நேரம் பால் பதிவு இல்லாததால் கேட்பதை நிறுத்தியது. உறுதிசெய்த பதிவுகள் அப்படியே உள்ளன. அடுத்த மாட்டுக்கு "மீண்டும் கேள்" தட்டுங்கள்.'),
-      bi('Resume listening', 'மீண்டும் கேள்'),
-      CupertinoIcons.moon_fill,
-    ),
-    'tap' => (
-      bi('One more tap', 'இன்னும் ஒரு தட்டு'),
-      bi('The microphone is allowed. Safari needs one more tap to start sound.', 'மைக் அனுமதி உள்ளது. ஒலியைத் தொடங்க Safari-க்கு இன்னும் ஒரு தட்டு தேவை.'),
-      bi('Tap to start listening', 'கேட்கத் தொடங்கத் தட்டுங்கள்'),
-      CupertinoIcons.hand_point_right_fill,
-    ),
+  @override
+  Widget build(BuildContext context) {
+    final label = switch (need) {
+      'start' => bi('Start listening', 'கேட்கத் தொடங்கு'),
+      'tap' => bi('Tap to start listening', 'கேட்கத் தொடங்கத் தட்டுங்கள்'),
+      _ => bi('Listen again', 'மீண்டும் கேள்'),
+    };
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(Space.s24, Space.s4, Space.s24, Space.s8),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              minWidth: 144 * Gold.phi,
+              maxWidth: 233 * Gold.phi,
+            ),
+            child: IntrinsicWidth(
+              child: LiquidButton(
+                key: const ValueKey('capture-action'),
+                label: label,
+                icon: CupertinoIcons.mic_fill,
+                height: 55,
+                busy: busy,
+                onPressed: onTap,
+              ),
+            ),
+          ),
+          if (onType != null) ...[
+            const SizedBox(height: Space.s4),
+            TextButton.icon(
+              key: const ValueKey('capture-manual'),
+              onPressed: onType,
+              icon: const Icon(CupertinoIcons.keyboard, size: 17),
+              label: Text(bi('Manual Entry', 'கையால் பதிவு')),
+              style: TextButton.styleFrom(
+                foregroundColor: Ink.muted,
+                minimumSize: const Size(Space.target, Space.target),
+                textStyle: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Why voice cannot run now and what to do, with Manual Entry one tap away.
+class _CaptureCard extends StatelessWidget {
+  final String need;
+  final VoidCallback onTap;
+  final VoidCallback? onType;
+  const _CaptureCard({
+    required this.need,
+    required this.onTap,
+    required this.onType,
+  });
+
+  /// Nothing is wrong, one tap goes on: a button says it all.
+  static bool plain(String need) => const {
+    'start',
+    'resume',
+    'tap',
+    'paused-offtopic',
+    'paused-idle',
+  }.contains(need);
+
+  static (String, String, String?, IconData) _text(String need) => switch (need) {
     'capture-denied' => (
       bi('Microphone not allowed', 'மைக் அனுமதி இல்லை'),
       bi('Tap Try again and choose Allow.', '"மீண்டும் முயற்சி" தட்டி Allow தேர்வு செய்யுங்கள்.'),
@@ -4769,7 +4876,7 @@ class _CaptureCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (title, body, action, icon) = _text(need, call);
+    final (title, body, action, icon) = _text(need);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: Space.s16),
       child: Glass(

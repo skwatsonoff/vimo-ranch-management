@@ -1,4 +1,5 @@
-// Real interop check: Dart (compiled to JS) <-> web/vimo_mic.js in Chromium.
+// Real interop check: Dart (compiled to JS) <-> web/vimo_mic.js and
+// web/vimo_voice.js in Chromium.
 // Run: node test/js/capture_interop_test.cjs  (needs `dart` on PATH)
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
@@ -12,8 +13,9 @@ const root = path.join(__dirname, '../..');
 const out = fs.mkdtempSync(path.join(os.tmpdir(), 'vimo-probe-'));
 execFileSync('dart', ['compile', 'js', '-O1', '-o', path.join(out, 'probe.js'), path.join(__dirname, 'capture_probe.dart')], { cwd: root, stdio: 'pipe' });
 const mic = fs.readFileSync(path.join(root, 'web/vimo_mic.js'), 'utf8');
+const voice = fs.readFileSync(path.join(root, 'web/vimo_voice.js'), 'utf8');
 const probe = fs.readFileSync(path.join(out, 'probe.js'), 'utf8');
-const page = `<!doctype html><meta charset="utf-8"><script>window.lines=[];window.probeLog=(l)=>lines.push(l);</script><script>${mic}</script><script>${probe}</script>`;
+const page = `<!doctype html><meta charset="utf-8"><script>window.lines=[];window.probeLog=(l)=>lines.push(l);</script><script>${mic}</script><script>${voice}</script><script>${probe}</script>`;
 
 function utteranceWav() {
   const rate = 16000, n = rate * 3, buf = Buffer.alloc(44 + n * 2);
@@ -96,6 +98,49 @@ function utteranceWav() {
     assert.ok(l.includes('clip:true'), 'the sentence audio is kept for learning');
     assert.ok(!l.some((x) => x.startsWith('text:heard RIFF')), 'never also sent to the sentence path');
     assert.ok((await q.evaluate(() => wsUrl)).endsWith('?access_token=probe-token'));
+    await q.close();
+  });
+  await check('VIMO speaks Tamil from Dart; the mic its voice took comes back and the next sentence is written', async () => {
+    const q = await ctx.newPage();
+    await q.addInitScript(() => {
+      const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = async (c) => {
+        const s = await real(c);
+        const t = s.getAudioTracks()[0];
+        let muted = false;
+        Object.defineProperty(t, 'muted', { get: () => muted });
+        t.takeAway = () => { muted = true; t.dispatchEvent(new Event('mute')); };
+        window.input = t;
+        return s;
+      };
+      window.said = [];
+      let active = null;
+      Object.defineProperty(window, 'speechSynthesis', { value: {
+        paused: false, pending: false, get speaking() { return !!active; }, cancel() { active = null; }, resume() {},
+        getVoices: () => [{ name: 'Vani', lang: 'ta-IN', localService: true, voiceURI: 'vani' }],
+        speak(u) {
+          if (!u.text) return;
+          said.push(`${u.lang}|${u.voice && u.voice.name}|${u.text}`);
+          active = u;
+          setTimeout(() => u.onstart(), 30);
+          setTimeout(() => window.input.takeAway(), 600);
+          setTimeout(() => { active = null; u.onend(); }, 1200);
+        },
+      } });
+      window.SpeechSynthesisUtterance = class { constructor(t) { this.text = t; } };
+    });
+    await q.goto(`http://localhost:${server.address().port}/`);
+    await q.waitForFunction(() => lines.includes('supported:true'));
+    await q.evaluate(() => { probeUnlock(); probeStart(); });
+    await q.waitForFunction(() => lines.includes('phase:listening'), null, { timeout: 8000 });
+    await q.evaluate(() => probeReply('பொன்னிக்கு எத்தனை லிட்டர்?'));
+    await q.waitForFunction(() => lines.includes('recovering:false'), null, { timeout: 8000 });
+    const at = await q.evaluate(() => lines.length);
+    const l = await q.evaluate(() => lines);
+    for (const want of ['tamil:true', 'voice:heard', 'voice:done', 'recovering:true']) assert.ok(l.includes(want), `${want} in ${l.join(' ')}`);
+    assert.ok(!l.some((x) => x.startsWith('phase:interrupted')), 'VIMO\'s own voice is no interruption');
+    assert.deepEqual(await q.evaluate(() => said), ['ta-IN|Vani|பொன்னிக்கு எத்தனை லிட்டர்?']);
+    await q.waitForFunction((n) => lines.slice(n).some((x) => x.startsWith('text:heard RIFF')), at, { timeout: 9000 });
     await q.close();
   });
   await check('permission refused maps to CaptureError.denied in Dart', async () => {
