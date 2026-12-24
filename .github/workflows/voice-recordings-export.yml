@@ -1,16 +1,28 @@
-name: Export voice recordings (encrypted)
-# Copies the Train VIMO recordings out of Firestore so VIMO's voice
-# understanding can be studied and improved from them (the owner asked for
-# this). This repository is public: the copy is encrypted with the public
-# key given when the run is started, so only the holder of the matching
-# private key can open it, and it is deleted after one day. The log shows
-# counts only.
+name: Export voice data (encrypted)
+run-name: Export voice data ${{ inputs.what }} ${{ inputs.tag }}
+# Copies voice data out of Firestore so VIMO can be checked and improved from
+# it (the owner asked for this):
+#   conversations  what people who agreed said to VIMO and what it did, as
+#                  text, with a review for Claude or ChatGPT. Started and
+#                  opened by tools/voice_review/get.sh.
+#   recordings     the Train VIMO recordings.
+# This repository is public: the copy is encrypted with the public key given
+# when the run is started, so only the holder of the matching private key can
+# open it, and it is deleted after one day. The log shows counts only.
 on:
   workflow_dispatch:
     inputs:
       public_key:
         description: RSA public key (PEM, base64 on one line) to encrypt the copy
         required: true
+      what:
+        description: What to export
+        type: choice
+        options: [recordings, conversations]
+        default: recordings
+      tag:
+        description: Any word, to find this run again
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -27,8 +39,20 @@ jobs:
         with:
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
       - name: Copy the recordings
+        if: inputs.what == 'recordings'
         working-directory: tools/voice_training
         run: python export_recordings.py "$RUNNER_TEMP/rec"
+      - name: Copy the conversations
+        if: inputs.what == 'conversations'
+        run: python tools/voice_review/export_conversations.py "$RUNNER_TEMP/rec"
+      - uses: dart-lang/setup-dart@v1
+        if: inputs.what == 'conversations'
+      - name: Write the review
+        if: inputs.what == 'conversations'
+        # Nothing of its output may reach the public log, errors included.
+        run: >-
+          dart tools/voice_review/review.dart "$RUNNER_TEMP/rec/conversations.json"
+          > "$RUNNER_TEMP/rec/review.md" 2> /dev/null
       - name: Encrypt
         env:
           PUBLIC_KEY: ${{ inputs.public_key }}

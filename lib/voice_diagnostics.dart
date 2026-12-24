@@ -314,7 +314,8 @@ class ReportScrubber {
     r'(?<![\d-])((\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}|\d{11,13})(?![\d-])',
   );
   static final _money = RegExp(
-    r'(₹\s*\d[\d,.]*|\b(rs\.?|inr)\s*\d[\d,.]*|\d[\d,.]*\s*(rs|rupees?|rupaai|rupai|ரூபாய்|ரூ)\b)',
+    // "ஐநூறு ரூபாய்" too. \b knows only Latin letters.
+    r'(₹\s*\d[\d,.]*|\b(rs\.?|inr)\s*\d[\d,.]*|\d[\d,.]*\s*(rs|rupees?|rupaai|rupai)\b|(\S+\s*)?ரூபா[஀-௿]*|\d[\d,.]*\s*ரூ(?![஀-௿]))',
     caseSensitive: false,
   );
   static const _secretKeys = {

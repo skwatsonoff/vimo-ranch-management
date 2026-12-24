@@ -1,7 +1,7 @@
 // Voice training: job requests, recordings and words in Firestore. Run
 // with the Firebase Emulator Suite through test/run_rules_checks.cjs.
 const { initializeTestEnvironment, assertSucceeds, assertFails } = require('@firebase/rules-unit-testing');
-const { doc, setDoc, getDoc, updateDoc, deleteDoc, serverTimestamp, Bytes } = require('firebase/firestore');
+const { doc, setDoc, getDoc, updateDoc, deleteDoc, serverTimestamp, Bytes, collection, getDocs, query, where, limit } = require('firebase/firestore');
 const fs = require('node:fs');
 
 (async () => {
@@ -71,6 +71,24 @@ const fs = require('node:fs');
     await assertFails(getDoc(lessonRef(anon, 'owner'))); checks++;
     await assertFails(setDoc(lessonRef(owner), { json: '{"aliases":{"Lakshmi":["x"]}}' })); checks++; // only the workflow writes
     await assertFails(deleteDoc(lessonRef(owner))); checks++;
+
+    // --- Firestore: conversations with VIMO -------------------------------------------
+    const talk = (over = {}) => ({ json: '{"turns":[]}', updatedAt: serverTimestamp(), ...over });
+    const talkRef = (ctx, uid = 'owner', id = '20270101T060000Z') => doc(ctx.firestore(), `voice_conversations/${uid}/visits/${id}`);
+    await assertSucceeds(setDoc(talkRef(owner), talk())); checks++;
+    await assertSucceeds(setDoc(talkRef(owner), talk({ json: '{"turns":[1]}' }))); checks++; // the talk goes on
+    await assertFails(setDoc(talkRef(other, 'owner'), talk())); checks++; // not your talk
+    await assertFails(setDoc(talkRef(anon), talk())); checks++;
+    await assertFails(setDoc(talkRef(owner, 'owner', 'x'), talk())); checks++;
+    await assertFails(setDoc(talkRef(owner), talk({ name: 'Selvi' }))); checks++; // no extra fields
+    await assertFails(setDoc(talkRef(owner), talk({ json: 'x'.repeat(500000) }))); checks++;
+    await assertFails(setDoc(talkRef(owner), talk({ updatedAt: new Date(0) }))); checks++;
+    const mine = (ctx) => collection(ctx.firestore(), 'voice_conversations/owner/visits');
+    await assertSucceeds(getDocs(query(mine(owner), where('updatedAt', '<', new Date()), limit(50)))); checks++;
+    await assertFails(getDocs(mine(other))); checks++;
+    await assertFails(getDoc(talkRef(anon))); checks++;
+    await assertFails(deleteDoc(talkRef(other, 'owner'))); checks++;
+    await assertSucceeds(deleteDoc(talkRef(owner))); checks++;
     console.log(`voice training rules: ${checks} checks passed`);
   } finally {
     await env.cleanup();

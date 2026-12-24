@@ -4,6 +4,12 @@ Updated: 2026-09-26. App release: **1.3.0+5**, commit `9f93ea5`, deployed (see s
 
 This is the primary continuation document for Claude, ChatGPT and Codex. It records the user's app requirements across accessible Codex and ChatGPT conversations, the work delivered, implementation locations, unresolved limits and original user inputs. Read the current decisions before the historical input appendix.
 
+## Before any voice work: read the real conversations · 24 December 2026
+
+The owner's rule: when VIMO's voice is fixed or upgraded, the assistant takes the kept conversations by itself with `tools/voice_review/get.sh`, decides what was heard, understood and done correctly or wrongly, and fixes that first. The owner does not look at them or send them. See [AGENTS.md](AGENTS.md) and [tools/voice_review/README.md](tools/voice_review/README.md). This repository is public: never commit or quote a conversation.
+
+Before publishing, look at the last runs of `deploy-web.yml`: the live site can come from a branch other than `main`.
+
 ## Voice and motion update · 20 December 2026
 
 The owner selected the ponytail girl and calf. The December 21 revision uses the illustrated standing cuddle as the final pose and rest image. The character art changes on authored poses. Camera, jump paths and effects are composited at 120 fps. Keep the swept ponytail and leaf clip, rolled dungarees, VIMO lettering, white forelock, bell, single flank heart and original expressions. The previous procedural 3D figures were rejected. Voice Milk plays a 9.6-second 120 fps source on web with a smaller animated WebP fallback. Mouth and ear loops are stylized. The replay button adds music while the microphone is off. Respect Reduce Motion and check actual frame delivery on hardware. A two-note local bell confirms a draft entry. It does not mean that the milk report has been saved. The language sheet prefers a Tamil female system voice when present and allows a device/account-specific override. No new speech provider, training consent or payment was added.

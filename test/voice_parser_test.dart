@@ -96,6 +96,14 @@ void main() {
       [5.5, 7.0],
     );
     expect(parseMilkBatch('Maina 5, unregistered 7', cows), isEmpty);
+    List<Object?>? batch2(String text) => parseMilkBatch(text, cows)
+        ?.map((c) => '${c.cow?.name} ${c.litres} ${c.session ?? ''}'.trim()).toList();
+    expect(batch2('Maina 5 litre Lakshmi 6.5 litre'), ['Maina 5.0', 'Lakshmi 6.5']);
+    expect(batch2('5 litre Maina 6 litre Lakshmi'), ['Maina 5.0', 'Lakshmi 6.0']);
+    expect(batch2('kaalaila Maina 5 Lakshmi 6'), ['Maina 5.0 Morning', 'Lakshmi 6.0 Morning']);
+    expect(batch2('Maina காலையில 5 லிட்டர் சாயங்காலம் 4 லிட்டர்'), ['Maina 5.0 Morning', 'Maina 4.0 Evening']);
+    expect(batch2('Maina 5 இல்லை 6 லிட்டர்'), isNull);
+    expect(batch2('Maina அஞ்சு லிட்டர் 300 மில்லி'), isNull);
     expect(parseMilkBatch('Maina five and a half litres', cows), isNull);
   });
 
@@ -350,5 +358,34 @@ void main() {
         'Chevala',
       );
     });
+  });
+
+  test('Tamil amounts as they are spoken', () {
+    const said = {
+      'மூணே கால் லிட்டர்': 3.25, 'மூணேகால் லிட்டர்': 3.25, 'அஞ்சே முக்கால்': 5.75,
+      'moone kaal litre': 3.25, 'நாலு லிட்டர் அரை': 4.5, 'அஞ்சரை லிட்டர்': 5.5,
+      'இருபத்தஞ்சு லிட்டர்': 25.0, 'இருவத்தி ரெண்டு லிட்டர்': 22.0, 'இருபத்தஞ்சரை': 25.5,
+      'முப்பத்திரெண்டு லிட்டர்': 32.0, 'ஐநூறு மில்லி': .5, '500 ml': .5,
+      'அஞ்சு லிட்டர் இருநூறு மில்லி': 5.2, 'ஏழுனு மாத்திடு': 7.0, 'பன்னெண்டா மாத்து': 12.0,
+    };
+    for (final MapEntry(key: text, :value) in said.entries) {
+      expect(parseVoiceCommand('Maina $text', cows).litres, closeTo(value, 1e-9), reason: text);
+    }
+    expect(parseVoiceCommand('Maina அரை லிட்டர் கம்மியா அஞ்சு லிட்டர்', cows).quantityOptions, [.5, 5.0]);
+  });
+
+  test('corrections, questions and "no milk"', () {
+    VoiceCommand p(String text) => parseVoiceCommand(text, cows);
+    expect(p('இல்ல ஏழு லிட்டர்').correction, isTrue);
+    expect(p('Maina இல்ல Lakshmi').cow?.name, 'Lakshmi');
+    expect(p('Maina இல்ல Lakshmi').notCow, 'Maina');
+    expect(p('மொத்தம் எவ்வளவு').howMuch, isTrue);
+    expect(p('மொத்தம் எவ்வளவு').cow, isNull);
+    expect(p('எந்த மாடு பாக்கி').whoIsLeft, isTrue);
+    expect(p('Maina பால் கறக்கல').noMilk, isTrue);
+    expect(p('Maina கறந்தது 5 லிட்டர்').noMilk, isFalse);
+    expect(p('Maina 5 litre vimo').litres, 5);
+    expect(p('நாளைக்கு மழை வருமா').sale, isFalse);
+    expect(p('Maina கிட்ட அஞ்சு லிட்டர்').sale, isFalse);
   });
 }

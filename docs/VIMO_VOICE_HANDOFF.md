@@ -41,6 +41,35 @@
 - ⚠️ தமிழ் இந்த model-இன் பட்டியலில் இல்லை — iPhone சோதனை அவசியம்.
 - ஆவணங்கள்: `docs/VIMO_VOICE_ARCHITECTURE_V2.md`, `VIMO_VOICE_SECURITY.md`, `VIMO_VOICE_OWNER_GUIDE_TAMIL.md`, `VIMO_VOICE_ROLLBACK.md`, `VIMO_VOICE_TEST_REPORT.md`, `VIMO_VOICE_PERFORMANCE_REPORT.md`, `VIMO_VOICE_RESEARCH.md`, `VIMO_VOICE_BASELINE_AUDIT.md`.
 
+## உரையாடல்களை AI தானாகப் பார்ப்பது
+
+```
+🎤 VIMO-விடம் பேச்சு → 📝 சொன்னது · புரிந்தது · செய்தது · பதில் (எழுத்தாக மட்டும்) → ☁️ Firestore
+   → அடுத்த fix / update-இல் Claude அல்லது ChatGPT தானாக எடுக்கும் → சரி / தப்பு முடிவு → சரிசெய்தல்
+```
+
+- **நீங்கள் எதையும் பார்க்கவோ அனுப்பவோ வேண்டாம்.** Repository-இல் உள்ள `AGENTS.md` / `CLAUDE.md`, குரலைச் சரிசெய்யும் முன் இந்தத் தரவை எடுக்கும்படி AI-க்குச் சொல்கிறது.
+- எடுக்கும் கட்டளை: `tools/voice_review/get.sh <repository-க்கு வெளியே ஒரு folder>`. ChatGPT / Codex இதைச் செய்ய, அதற்கு இந்த repository-இல் Actions இயக்கும் GitHub அனுமதி வேண்டும்.
+- VIMO Team-இல் உள்ளவருக்குத் தானாக இயங்கும். மற்றவர்களிடம் ஒருமுறை மட்டும் கேட்கும்; "சரி" சொன்னால் மட்டுமே சேமிக்கும்.
+- ஒலி சேமிக்கப்படாது. App-க்குத் தெரிந்த ஆட்களின் பெயர், phone எண், பணம் phone-இலேயே நீக்கப்படும். 180 நாட்களுக்குப் பிறகு அழிக்கப்படும்.
+- நிறுத்த: **Settings → VIMO குரல் → "என் VIMO உரையாடல்களைச் சேமி"**.
+- விவரம்: [`tools/voice_review/README.md`](../tools/voice_review/README.md), [`VIMO_VOICE_SECURITY.md`](VIMO_VOICE_SECURITY.md).
+
+## பேச்சு வழக்குப் புரிதல்
+
+| நீங்கள் சொல்வது | VIMO செய்வது |
+|---|---|
+| "மூணே கால்", "அஞ்சே முக்கால்", "இருபத்தஞ்சு", "ஐநூறு மில்லி" | 3.25, 5.75, 25, 0.5 லிட்டர் |
+| "இல்ல ஏழு லிட்டர்", "அத பன்னெண்டா மாத்து" | கடைசிப் பதிவின் லிட்டரை மாற்றும் |
+| "கண்மணி இல்ல லட்சுமி" | கடைசிப் பதிவின் மாட்டை மாற்றும் |
+| "கண்மணி 5 லிட்டர் லட்சுமி 6 லிட்டர்" | இரண்டையும் பதியும் |
+| "கடைசியா போட்டத எடுத்துடு" | நீக்கவா என்று கேட்கும் |
+| "மொத்தம் எவ்வளவு", "கண்மணி எவ்வளவு", "எந்த மாடு பாக்கி" | பதில் சொல்லும், எதையும் பதியாது |
+| "கருப்பி பால் கறக்கல" | எதுவும் சேர்க்காது |
+| "அரை லிட்டர் கம்மியா அஞ்சு லிட்டர்" | எந்த அளவு என்று கேட்கும், ஊகிக்காது |
+
+முழு உரையாடல்களின் சோதனை: `test/voice_conversation_test.dart`.
+
 ## பின்னணிக் கற்றல் (தானாக)
 
 - பால் பதிவை நீங்கள் உறுதிசெய்ததும், இவை உங்கள் தனிப்பட்ட Drive (**VIMO AI** folder) இல் சேமிக்கப்படும்:
@@ -87,6 +116,6 @@
 | Bridge | `node tools/voice_bridge/bridge_test.cjs` |
 | Browser மைக் + live எழுத்து | `node test/js/vimo_mic_test.cjs`, `node test/js/capture_interop_test.cjs` (`dart` PATH-இல் வேண்டும்) |
 | VIMO பேசும் குரல் + அதன்பின் மைக் மீட்பு | `node test/js/vimo_voice_test.cjs` |
-| பயிற்சிக் கருவிகள் | `python -m pytest -q tools/voice_training/tests` |
+| பயிற்சி + உரையாடல் எடுக்கும் கருவிகள் | `python -m pytest -q tools/voice_training/tests tools/voice_review/tests` |
 
 **உண்மையான iPhone-இல் சோதனை இன்னும் பாக்கி.** அதை உரிமையாளர்தான் செய்ய வேண்டும்.

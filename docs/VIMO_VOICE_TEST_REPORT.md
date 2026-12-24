@@ -74,6 +74,23 @@ Flakiness: one new timing check (the endSilence clamp) was too strict on a busy 
 - **Microphone, real Chromium:** VIMO's voice mutes the track (WebKit bug 218815) or stops the audio context → the mic is opened again and hears the next sentence. A real interruption, a hidden page or a refused mic still stops at once.
 - **Not verified:** a real iPhone. The iPhone behaviour is imitated from WebKit's source and bug reports.
 
+## Understanding whole talks, kept conversations (2026-12-24)
+
+| Suite | Result |
+|---|---|
+| `flutter test` (all, with the mascot tests) | 488 passed |
+| `test/voice_conversation_test.dart` (new) | whole talks on the real voice screen with a scripted microphone, each sentence with what VIMO must do |
+| `test/voice_dataset_test.dart` | 2633 entries, 3169 sales, 216 corrections, 121 removals: all read correctly |
+| `node test/js/vimo_mic_test.cjs`, `vimo_voice_test.cjs`, `capture_interop_test.cjs` | 27, 22, 10 passed |
+| `mic_continuity.cjs`, `companion_delivery.cjs`, `bridge_test.cjs` | passed, passed, 36 passed |
+| Firestore rules, emulator (`voice_training_rules_test.cjs`) | 48 checks passed |
+| `pytest` (`tools/voice_training/tests`, `tools/voice_review/tests`) | 18 passed |
+| `flutter analyze` | no errors or warnings |
+
+- **Found by the talks and fixed:** "மூணே கால்" was entered as 0.25 and "அஞ்சே முக்கால்" as 0.75; "அரை லிட்டர் கம்மியா அஞ்சு லிட்டர்" as 0.5. "இல்ல ஏழு லிட்டர்", "அத பன்னெண்டா மாத்து", "கண்மணி இல்ல லட்சுமி", "மொத்தம் எவ்வளவு" and "பால் கறக்கல" were not understood. "ஐநூறு ரூபாய்" was not taken out of kept text.
+- **Fetching the conversations:** tested against a stand-in for GitHub that runs the real encryption step of the workflow.
+- **Not verified:** a real iPhone, and Tamil hearing by the real live model. The talks test what VIMO makes of the words, not how well the words were heard.
+
 ## Status by category
 
 | | Items |

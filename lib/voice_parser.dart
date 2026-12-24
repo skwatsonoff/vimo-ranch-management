@@ -252,8 +252,30 @@ const _unitWords = {
   'लिटर',
 };
 
+/// "இருபத்தஞ்சு" 25, "இருவத்திரெண்டு" 22, "முப்பத்தெட்டு" 38: said and
+/// written as one word.
+Map<String, double> _tensAndUnits() => {
+  for (final MapEntry(key: ten, value: tens) in const {
+    'இருபத்': 20, 'இருவத்': 20, 'முப்பத்': 30, 'நாற்பத்': 40, 'நாப்பத்': 40,
+    'ஐம்பத்': 50, 'அம்பத்': 50,
+  }.entries) ...{
+    '$tenதி': tens * 1.0,
+    '$tenது': tens * 1.0,
+    for (final MapEntry(key: unit, value: n) in const {
+      'தொன்று': 1, 'தொண்ணு': 1, 'தொன்னு': 1,
+      'திரண்டு': 2, 'திரெண்டு': 2, 'தியிரண்டு': 2, 'திமூன்று': 3, 'திமூணு': 3, 'திமூனு': 3,
+      'திநான்கு': 4, 'திநாலு': 4, 'தினாலு': 4, 'துநாலு': 4,
+      'தைந்து': 5, 'தஞ்சு': 5, 'திஅஞ்சு': 5, 'தியஞ்சு': 5,
+      'தாறு': 6, 'தியாறு': 6, 'தேழு': 7, 'தியேழு': 7, 'தெட்டு': 8, 'தியெட்டு': 8,
+      'தொன்பது': 9, 'தொம்பது': 9, 'தொம்போது': 9,
+    }.entries)
+      '$ten$unit': tens + n * 1.0,
+  },
+};
+
 /// Tamil number words as people say and the recogniser writes them.
-const _tamilNumbers = <String, double>{
+final _tamilNumbers = <String, double>{
+  ..._tensAndUnits(),
   'ஒன்று': 1,
   'ஒண்ணு': 1,
   'ஒன்னு': 1,
@@ -300,6 +322,10 @@ const _tamilNumbers = <String, double>{
   'ஐம்பது': 50, 'அம்பது': 50, 'ஐம்பத்தி': 50, 'அறுபது': 60, 'அறுபத்தி': 60,
   'எழுபது': 70, 'எழுபத்தி': 70, 'எண்பது': 80, 'எண்பத்தி': 80,
   'தொண்ணூறு': 90, 'தொண்ணூத்தி': 90, 'நூறு': 100,
+  // Millilitres are said in hundreds: "ஐநூறு மில்லி".
+  'இருநூறு': 200, 'இரநூறு': 200, 'முன்னூறு': 300, 'முந்நூறு': 300,
+  'நானூறு': 400, 'ஐநூறு': 500, 'ஐந்நூறு': 500, 'அறுநூறு': 600,
+  'எழுநூறு': 700, 'எண்ணூறு': 800, 'எண்ணூத்தி': 800, 'தொள்ளாயிரம்': 900,
   'கால்': .25, 'முக்கால்': .75,
 };
 
@@ -365,12 +391,17 @@ const _devanagariNumbers = <String, double>{
 
 /// Words that only add a fraction: "அஞ்சு அரை", "five and a half".
 const _halfWords = {'அரை', 'arai', 'ara', 'half', 'haf', 'aadha', 'आधा', '1/2'};
-const _quarterWords = {'கால்', 'quarter', 'paav', 'पाव', '1/4'};
+const _quarterWords = {'கால்', 'kaal', 'quarter', 'paav', 'पाव', '1/4'};
 const _threeQuarterWords = {'முக்கால்', 'mukkal', 'mukkaal', '3/4'};
 const _pointWords = {'point', 'புள்ளி', 'pulli', 'பாயிண்ட்', 'பாய்ண்ட்'};
 const _plusHalfWords = {'saadhe', 'sadhe', 'saade', 'साढ़े', 'साढे'};
 const _articleWords = {'ஒரு', 'oru', 'a', 'an'};
 const _joinWords = {'and', 'n', 'um', 'a', 'மற்றும்', 'அண்ட்', 'aur', 'और'};
+
+/// A thousandth of a litre: "ஐநூறு மில்லி", "500 ml".
+const _milliWords = {
+  'ml', 'mili', 'milli', 'mill', 'மில்லி', 'மிலி', 'மில்லிலிட்டர்', 'மில்லிலி',
+};
 
 /// Words that carry the command but are never part of a cow's name.
 const _commandWords = {
@@ -391,6 +422,9 @@ const _commandWords = {
   // "கடைசி பதிவை நீக்கு", "ippo potta pathivai azhi", "adha azhichidu"
   'pathivai', 'pathivu', 'pathivugal', 'பதிவை', 'பதிவு', 'kadaisi',
   'kadaisiya', 'கடைசி', 'கடைசியா', 'potta', 'potathai', 'pottathai', 'ippo',
+  'எவ்வளவு', 'எவ்ளோ', 'எவ்ளவு', 'எவளவு', 'எத்தனை', 'எத்தன', 'evlo',
+  'evvalavu', 'evalavu', 'evlavu', 'ethana', 'ethanai', 'eththana',
+  'பாக்கி', 'மிச்சம்', 'மீதி', 'எந்த', 'baaki', 'micham', 'endha', 'entha',
   'adha', 'athai', 'adhai', 'அதை', 'அந்த', 'entry-ஐ', 'last', 'செய்', 'sei',
 };
 
@@ -447,6 +481,24 @@ const _yesWords = {
   'யெஸ்',
   'சேர்',
   'சேரு',
+  'சேர்த்துடு',
+  'சேத்துடு',
+  'சேர்த்துக்கோ',
+  'சேத்துக்கோ',
+  'போட்டுடு',
+  'போட்டுக்கோ',
+  'போட்டுரு',
+  'பண்ணிடு',
+  'பண்ணிரு',
+  'ஆமாப்பா',
+  'சரிப்பா',
+  'சரிதான்',
+  'அதான்',
+  'கரெக்டு',
+  'கரெக்டா',
+  'serthudu',
+  'pottudu',
+  'pannidu',
   'हाँ',
   'हां',
   'हा',
@@ -513,6 +565,30 @@ const _cancelWords = {
   'அழிச்சுடு',
   'நீக்கு',
   'நீக்கிடு',
+  'நீக்கிரு',
+  'நீக்குங்க',
+  'நீக்கிடுங்க',
+  'நீக்கிவிடு',
+  'அழிங்க',
+  'அழிச்சிரு',
+  'அழிச்சுரு',
+  'அழிச்சிடுங்க',
+  'அழித்துவிடு',
+  'எடுத்துடு',
+  'எடுத்துரு',
+  'எடுத்திடு',
+  'எடுத்திரு',
+  'எடுத்துவிடு',
+  'எடுத்துடுங்க',
+  'தூக்கிடு',
+  'தூக்கிரு',
+  'டெலீட்',
+  'டிலீட்',
+  'டெலிட்',
+  'ரிமூவ்',
+  'eduthudu',
+  'eduthuru',
+  'thookidu',
   'hatao',
   'हटाओ',
   'mitao',
@@ -548,7 +624,9 @@ const _finishWords = {
   'बस',
 };
 
-bool _isUnit(String token) => _unitWords.contains(token);
+/// Also with an ending: "லிட்டரா", "லிட்டர்னு", "லிட்டர்தான்".
+bool _isUnit(String token) =>
+    _unitWords.contains(token) || token.startsWith('லிட்டர');
 
 /// "X இல்லை Y": the amount after these words replaces the one before.
 const _correctionWords = {
@@ -580,8 +658,33 @@ const _changeWords = {
   'மாத்து',
   'மாத்திடு',
   'மாற்றவும்',
+  'மாத்துங்க',
+  'மாத்திடுங்க',
+  'மாத்திரு',
+  'மாத்தி',
+  'மாத்தணும்',
+  'மாற்றுங்க',
+  'மாற்றிடு',
+  'மாற்றிவிடு',
+  'திருத்து',
+  'திருத்திடு',
+  'சேஞ்ச்',
+  'maathidu',
+  'maathunga',
   'बदलो',
 };
+
+/// "எவ்வளவு", "how much": a question about the litres, never an entry.
+const _howMuchWords = {
+  'evlo', 'evvalavu', 'evalavu', 'evlavu', 'ethana', 'ethanai', 'eththana',
+  'எவ்வளவு', 'எவ்ளோ', 'எவ்ளவு', 'எவளவு', 'எத்தனை', 'எத்தன', 'कितना', 'कितने',
+};
+
+/// "இன்னும் எந்த மாடு பாக்கி?", "yaaru baaki".
+const _leftWords = {'பாக்கி', 'மிச்சம்', 'மீதி', 'baaki', 'baki', 'micham', 'remaining'};
+
+/// The cow gave nothing: "பால் கறக்கல", "பால் தரல", "பால் குடுக்கல".
+const _dryKeys = ['karaka', 'karava', 'tarala', 'kutukala', 'kotukala', 'kutukavila', 'kotukavila', 'taravila'];
 
 /// Milk that went to a person: sold, given, bought or taken away.
 const _saleWords = {
@@ -703,22 +806,38 @@ const _yesterdayWords = {
   'कल',
 };
 
-/// A whole Tamil number word, also when "அரை" is fused on ("ரெண்டரை" 2.5) or a
-/// unit is glued to it ("அஞ்சுலிட்டர்").
-double? _tamilNumber(String token) {
-  final exact = _tamilNumbers[token];
-  if (exact != null) return exact;
-  for (final entry in _tamilNumbers.entries) {
-    final word = entry.key;
-    final stem = word.endsWith('ு') ? word.substring(0, word.length - 1) : word;
-    // ரெண்டரை, அஞ்சரை, ஒன்றரை, மூணரை…
-    if (token == '$stemரை') return entry.value + .5;
-    for (final unit in const ['லிட்டர்', 'லி']) {
-      if (token == '$word$unit' || token == '$stem$unit') return entry.value;
-    }
-  }
-  return null;
-}
+/// Every way a Tamil number is said as one word: "அஞ்சு", "ரெண்டரை" 2.5,
+/// "மூணேகால்" 3.25, "அஞ்சேமுக்கால்" 5.75, "அஞ்சே", "ஏழுன்னு", "அஞ்சுலிட்டர்".
+final _tamilNumberForms = <String, double>{
+  for (final MapEntry(key: word, :value) in _tamilNumbers.entries)
+    if ((word.endsWith('ு') ? word.substring(0, word.length - 1) : word)
+        case final stem) ...{
+      for (final unit in const ['லிட்டர்', 'லி']) ...{
+        '$word$unit': value,
+        '$stem$unit': value,
+      },
+      if (value % 1 == 0) ...{
+        '$stemரை': value + .5,
+        '$stemே': value,
+        '$stemேகால்': value + .25,
+        '$stemேமுக்கால்': value + .75,
+        for (final end in const ['னு', 'ன்னு', 'தான்']) '$word$end': value,
+      },
+    },
+  ..._tamilNumbers,
+};
+
+double? _tamilNumber(String token) => _tamilNumberForms[token];
+
+/// "பன்னெண்டா மாத்து": the number the entry is to be changed to.
+double? _changedTo(String token) => token.length > 2 && token.endsWith('ா')
+    ? _tamilNumbers['${token.substring(0, token.length - 1)}ு']
+    : null;
+
+/// Tanglish "moone kaal", "anje mukkaal": only with a fraction after it.
+double? _latinBeforeFraction(String token) => token.length > 3 && token.endsWith('e')
+    ? _latinNumbers['${token.substring(0, token.length - 1)}u']
+    : null;
 
 /// Latin Tanglish fused half: "rendara", "anjarai", "onnara".
 double? _latinFusedHalf(String token) {
@@ -768,6 +887,7 @@ class _NumberHit {
   Set<int> skip = const {},
 }) {
   final hits = <_NumberHit>[];
+  final change = _anyWord(tokens, _changeWords);
   bool plusHalfNext = false;
   for (int i = 0; i < tokens.length; i++) {
     if (skip.contains(i)) continue;
@@ -802,13 +922,36 @@ class _NumberHit {
       if (adjacent && last != null && last.value % 1 == 0) {
         last.value += fraction;
         last.end = i;
+      } else if (last != null &&
+          last.value % 1 == 0 &&
+          last.end == i - 2 &&
+          _isUnit(tokens[i - 1]) &&
+          (i + 1 == tokens.length || !_isUnit(tokens[i + 1]))) {
+        // "நாலு லிட்டர் அரை": four and a half.
+        last.value += fraction;
       } else {
         hits.add(_NumberHit(fraction, i, i));
       }
       continue;
     }
-    final value = _numberValue(t);
+    final value = _numberValue(t) ??
+        (change ? _changedTo(t) : null) ??
+        (i + 1 < tokens.length && _fractionValue(tokens[i + 1]) != null
+            ? _latinBeforeFraction(t)
+            : null);
     if (value == null) continue;
+    // "500 ml", "அஞ்சு லிட்டர் இருநூறு மில்லி"
+    if (i + 1 < tokens.length && _milliWords.contains(tokens[i + 1])) {
+      final more = last != null && last.value % 1 == 0 && value < 1000 && last.end >= i - 2;
+      if (more) {
+        last.value += value / 1000;
+        last.end = i + 1;
+      } else {
+        hits.add(_NumberHit(value / 1000, i, i + 1));
+      }
+      i++;
+      continue;
+    }
     // "twenty two"
     if (adjacent &&
         last != null &&
@@ -830,9 +973,7 @@ class _NumberHit {
     );
     plusHalfNext = false;
   }
-  if (hits.isEmpty) {
-    return (value: null, correction: _anyWord(tokens, _changeWords));
-  }
+  if (hits.isEmpty) return (value: null, correction: change);
   // "ஒரு அஞ்சு லிட்டர்" means "about five litres": the article is not a number.
   final real = hits.where((h) => !h.article).toList();
   final pool = real.isEmpty ? hits : real;
@@ -851,7 +992,10 @@ class _NumberHit {
       return (value: pool[1].value, correction: true);
     }
   }
-  final change = _anyWord(tokens, _changeWords);
+  // "இல்ல, ஏழு லிட்டர்", "தப்பு ஏழு": what was written before was wrong.
+  if (tokens.take(pool.first.start).any(_correctionWords.contains)) {
+    return (value: pool.last.value, correction: true);
+  }
   for (final hit in pool) {
     final next = hit.end + 1;
     if (next < tokens.length && _isUnit(tokens[next])) {
@@ -876,6 +1020,22 @@ double? _quantityOption(String word) {
 }
 
 List<double> _quantityOptions(List<String> words, Set<int> skip) {
+  // "அரை லிட்டர் கம்மியா அஞ்சு லிட்டர்": two amounts, one cow. Asked, never
+  // guessed, unless the sentence says which one is right.
+  if (!words.any((w) => _correctionWords.contains(w) || _changeWords.contains(w))) {
+    final amounts = <double>{};
+    var from = 0;
+    for (var i = 0; i < words.length; i++) {
+      if (!_isUnit(words[i])) continue;
+      final value = readLitres(
+        words.sublist(from, i + 1),
+        skip: {for (final s in skip) if (s >= from) s - from},
+      ).value;
+      if (value != null && value > 0 && value <= maxMilkLitres) amounts.add(value);
+      from = i + 1;
+    }
+    if (amounts.length > 1) return amounts.toList(growable: false);
+  }
   final hasSeparator = words.any(_quantityChoiceWords.contains);
   final suffixes = words.where((word) => word.endsWith('ா')).length;
   if (!hasSeparator && suffixes < 2) return const [];
@@ -1142,6 +1302,22 @@ class VoiceCommand {
   /// "5 இல்லை 9 லிட்டர்": corrects the amount just said or saved.
   final bool correction;
 
+  /// "கண்மணி இல்ல லட்சுமி": the cow it was not; [cow] is the right one.
+  final String? notCow;
+
+  /// "விற்றேன்", "sold": said to be a sale, not only read as one from a name
+  /// like "முருகனுக்கு".
+  final bool saleSaid;
+
+  /// "எவ்வளவு?": asks for the litres.
+  final bool howMuch;
+
+  /// "எந்த மாடு பாக்கி?": asks which cows have no milk yet.
+  final bool whoIsLeft;
+
+  /// "கருப்பி பால் கறக்கல": this cow gave nothing.
+  final bool noMilk;
+
   /// "Morning" or "Evening" when the sentence says which milking.
   final String? session;
 
@@ -1163,6 +1339,11 @@ class VoiceCommand {
     required this.finish,
     this.sale = false,
     this.correction = false,
+    this.notCow,
+    this.saleSaid = false,
+    this.howMuch = false,
+    this.whoIsLeft = false,
+    this.noMilk = false,
     this.session,
     this.yesterday = false,
   });
@@ -1208,6 +1389,20 @@ class VoiceCommand {
 
   bool get hasMilkUnit => rest.any(_isUnit);
 
+  /// Words that are no amount, no command and no cow, like the name of an
+  /// animal VIMO does not know.
+  bool get hasOtherWords {
+    final cowWords = cow?.tokens ?? const <int>{};
+    for (var i = 0; i < rest.length; i++) {
+      final w = rest[i];
+      if (cowWords.contains(i) || w.length < 3 || _isUnit(w)) continue;
+      if (_numberValue(w) != null || _fractionValue(w) != null || _changedTo(w) != null) continue;
+      if (_otherwiseKnown.any((words) => words.contains(w))) continue;
+      return true;
+    }
+    return false;
+  }
+
   /// Nothing useful at all: only filler or noise.
   bool get isEmpty =>
       !hasEntryData && !yes && !no && !cancel && !finish && rest.isEmpty;
@@ -1222,6 +1417,12 @@ class VoiceCommand {
       (wake ? .5 : 0);
 }
 
+const _otherwiseKnown = [
+  _milliWords, _pointWords, _plusHalfWords, _articleWords, _joinWords,
+  _commandWords, _yesWords, _noWords, _cancelWords, _finishWords,
+  _changeWords, _milkingWords, _morningWords, _eveningWords, _yesterdayWords,
+];
+
 /// Reads one spoken sentence against the ranch's [cows].
 VoiceCommand parseVoiceCommand(
   String text,
@@ -1230,7 +1431,12 @@ VoiceCommand parseVoiceCommand(
 }) {
   final tokens = voiceTokens(text);
   final wakeAt = findWakeWord(tokens);
-  final rest = wakeAt < 0 ? tokens : tokens.sublist(wakeAt + 1);
+  // "கண்மணி அஞ்சு லிட்டர், விமோ": the name can also come last.
+  final rest = wakeAt < 0
+      ? tokens
+      : wakeAt == tokens.length - 1
+      ? tokens.sublist(0, wakeAt)
+      : tokens.sublist(wakeAt + 1);
   // Greeting words around the wake word are not commands.
   final words = rest
       .where(
@@ -1245,7 +1451,8 @@ VoiceCommand parseVoiceCommand(
         }.contains(t),
       )
       .toList();
-  final guesses = guessCows(words, cows, aliases: aliases);
+  final corrected = _correctedCow(words, cows, aliases);
+  final guesses = corrected?.right ?? guessCows(words, cows, aliases: aliases);
   final best = guesses.isNotEmpty && guesses.first.score >= cowMaybeScore
       ? guesses.first
       : null;
@@ -1288,15 +1495,19 @@ VoiceCommand parseVoiceCommand(
       _anyWord(words, _saleWords) ||
       gaveToPerson() ||
       (words.contains('got') && !sureCow);
+  final aboutMilk = litres != null ||
+      words.any((w) => _isUnit(w) || const {'பால்', 'பாலு', 'paal', 'paalu', 'milk', 'दूध'}.contains(w));
   final toPerson =
       !sureCow &&
       !milking &&
+      aboutMilk &&
       words.any((w) {
         if (_commandWords.contains(w) ||
             _numberValue(w) != null ||
             _cancelWords.contains(w) ||
             _yesWords.contains(w) ||
-            _noWords.contains(w)) {
+            _noWords.contains(w) ||
+            _notAPerson.contains(w)) {
           return false;
         }
         if (w == 'kitta' || w == 'கிட்ட' || w == 'கிட்டே') return true;
@@ -1322,6 +1533,12 @@ VoiceCommand parseVoiceCommand(
     finish: _saysFinish(words),
     sale: sale,
     correction: reading.correction,
+    notCow: corrected?.wrong,
+    saleSaid: saleWord,
+    whoIsLeft: litres == null && _anyWord(words, _leftWords),
+    howMuch: litres == null && quantityOptions.isEmpty &&
+        (_anyWord(words, _howMuchWords) || words.join(' ').contains('how much')),
+    noMilk: litres == null && quantityOptions.isEmpty && _saysNoMilk(words),
     session: _anyWord(words, _morningWords)
         ? 'Morning'
         : _anyWord(words, _eveningWords)
@@ -1329,6 +1546,106 @@ VoiceCommand parseVoiceCommand(
         : null,
     yesterday: _anyWord(words, _yesterdayWords),
   );
+}
+
+/// Words ending in "-க்கு" that are no person.
+const _notAPerson = {
+  'நாளைக்கு', 'நாளைக்கி', 'நேத்திக்கு', 'நேத்தைக்கு', 'எதுக்கு', 'அதுக்கு',
+  'இதுக்கு', 'உனக்கு', 'உங்களுக்கு', 'நமக்கு', 'எத்தனைக்கு', 'வரைக்கும்',
+  'இதுவரைக்கும்', 'naalaiku', 'edhuku', 'adhuku', 'idhuku', 'unaku',
+};
+
+bool _saysNoMilk(List<String> words) {
+  for (var i = 0; i < words.length; i++) {
+    final key = phoneticKey(words[i]);
+    if (_dryKeys.any(key.startsWith) && (key.contains('la') || key.contains('ila'))) return true;
+    if (const {'பால்', 'பாலு', 'paal', 'paalu', 'milk'}.contains(words[i]) &&
+        i + 1 < words.length &&
+        const {'இல்ல', 'இல்லை', 'இல்லே', 'illa', 'illai', 'வரல', 'வரலை', 'varala'}.contains(words[i + 1])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// "கண்மணி இல்ல லட்சுமி", "கண்மணி பேரு தப்பு லட்சுமி": two different sure
+/// cows around a "no". The one after it is meant.
+({String wrong, List<CowGuess> right})? _correctedCow(
+  List<String> words,
+  List<String> cows,
+  Map<String, List<String>> aliases,
+) {
+  for (var i = 1; i < words.length - 1; i++) {
+    if (!_correctionWords.contains(words[i])) continue;
+    final left = guessCows(words.sublist(0, i), cows, aliases: aliases);
+    final right = guessCows(words.sublist(i + 1), cows, aliases: aliases);
+    if (left.isEmpty || right.isEmpty) continue;
+    if (left.first.score < cowSureScore || right.first.score < cowSureScore) continue;
+    if (left.first.name == right.first.name) continue;
+    return (
+      wrong: left.first.name,
+      right: [
+        for (final g in right)
+          if (g.name != left.first.name)
+            CowGuess(g.name, g.score, {for (final t in g.tokens) t + i + 1}),
+      ],
+    );
+  }
+  return null;
+}
+
+/// The parts of a sentence that names several cows in one breath ("கண்மணி 5
+/// லிட்டர் லட்சுமி 6 லிட்டர்"), or both milkings of one cow ("காலையில 5
+/// சாயங்காலம் 4"). One part when there is nothing to divide.
+List<String> _oneBreath(String text, List<String> cows, Map<String, List<String>> aliases) {
+  final tokens = voiceTokens(text);
+  if (tokens.any((t) =>
+      _correctionWords.contains(t) || _changeWords.contains(t) || _quantityChoiceWords.contains(t))) {
+    return [text];
+  }
+  bool number(String t) =>
+      !_articleWords.contains(t) && (_numberValue(t) ?? _fractionValue(t)) != null;
+  bool amount(String t) =>
+      number(t) || _isUnit(t) || _milliWords.contains(t) || _pointWords.contains(t);
+  bool cowAt(int i) {
+    final end = i + 3 < tokens.length ? i + 3 : tokens.length;
+    final g = guessCows(tokens.sublist(i, end), cows, aliases: aliases).firstOrNull;
+    return g != null && g.score >= cowSureScore && g.tokens.contains(0);
+  }
+
+  bool time(String t) => _morningWords.contains(t) || _eveningWords.contains(t);
+
+  final parts = <List<String>>[[]];
+  var cow = false, litres = false, litresFirst = false;
+  void next([List<String> begin = const []]) {
+    parts.add([...begin]);
+    litres = litresFirst = false;
+    cow = begin.isNotEmpty;
+  }
+
+  for (var i = 0; i < tokens.length; i++) {
+    final t = tokens[i];
+    final named = !amount(t) && cowAt(i);
+    if (cow && litres) {
+      if (named) {
+        next();
+      } else if (litresFirst && number(t) && !amount(tokens[i - 1])) {
+        next(); // "5 லிட்டர் கண்மணி 6 லிட்டர் லட்சுமி"
+      } else if (time(t) && i + 1 < tokens.length && cowAt(i + 1)) {
+        next(); // "… சாயங்காலம் லட்சுமி 6": the time belongs to that cow.
+      } else if (time(t) && tokens.skip(i + 1).any(number)) {
+        final same = guessCows(parts.last, cows, aliases: aliases).first.name;
+        next([same]); // "… சாயங்காலம் 4": the same cow's other milking.
+      }
+    }
+    if (number(t)) {
+      litres = true;
+      litresFirst |= !cow;
+    }
+    cow |= named;
+    parts.last.add(t);
+  }
+  return parts.length < 2 ? [text] : [for (final p in parts) p.join(' ')];
 }
 
 final _milkBatchPunctuation = RegExp(r'(?<!\d),|,(?!\d)|[;\n]');
@@ -1345,15 +1662,30 @@ List<VoiceCommand>? parseMilkBatch(
   Map<String, List<String>> aliases = const {},
 }) {
   final punctuated = _milkBatchPunctuation.hasMatch(text);
-  final parts = text
-      .split(punctuated ? _milkBatchPunctuation : _milkBatchConjunction)
-      .where((part) => part.trim().isNotEmpty)
-      .toList();
+  final parts = [
+    for (final part in text.split(punctuated ? _milkBatchPunctuation : _milkBatchConjunction))
+      if (part.trim().isNotEmpty) ..._oneBreath(part, cows, aliases),
+  ];
   if (parts.length < 2) return null;
   if (parts.length > 20) return const [];
-  final commands = [
+  var commands = [
     for (final part in parts) parseVoiceCommand(part, cows, aliases: aliases),
   ];
+  // "நேத்து காலையில கண்மணி 5, லட்சுமி 6": the day and the milking said once
+  // are meant for all.
+  final first = commands.first;
+  if ((first.session != null || first.yesterday) &&
+      commands.skip(1).every((c) => c.session == null && !c.yesterday)) {
+    final when = [
+      if (first.yesterday) 'நேத்து',
+      if (first.session != null) first.session == 'Morning' ? 'காலை' : 'மாலை',
+    ].join(' ');
+    commands = [
+      first,
+      for (final part in parts.skip(1))
+        parseVoiceCommand('$when $part', cows, aliases: aliases),
+    ];
+  }
   final names = {for (final command in commands) ?command.cow?.name};
   final quantities = commands.where(
     (command) =>
@@ -1361,11 +1693,17 @@ List<VoiceCommand>? parseMilkBatch(
         command.quantityOptions.isNotEmpty ||
         command.invalidQuantity,
   );
+  // Both milkings of one cow.
+  final both = names.length == 1 &&
+      commands.length == 2 &&
+      {for (final c in commands) c.session}.length == 2 &&
+      commands.every((c) => c.session != null);
   if (names.length < 2 &&
+      !both &&
       (!punctuated || names.isEmpty || quantities.length < 2)) {
     return null;
   }
-  if (names.length != commands.length ||
+  if ((names.length != commands.length && !both) ||
       commands.any((c) => !c.cowIsSure || c.litres == null || c.sale)) {
     return const [];
   }

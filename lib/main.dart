@@ -56,6 +56,7 @@ import 'voice_parser.dart';
 import 'milk_recognition_model.dart';
 import 'mic_permission.dart';
 import 'voice_diagnostics.dart';
+import 'voice_journal.dart';
 import 'voice_understanding.dart';
 import 'voice_engine.dart';
 import 'mascot/companion_moves.dart';
@@ -117,6 +118,7 @@ part 'mascot/lab.dart';
 part 'milk_entry.dart';
 part 'voice_learning.dart';
 part 'voice_bridge.dart';
+part 'voice_conversations.dart';
 part 'voice_training_screen.dart';
 
 bool firebaseReady = false;

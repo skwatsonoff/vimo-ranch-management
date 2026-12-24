@@ -495,6 +495,52 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   /// The clock, mouth shapes and state of the reply being spoken.
   final VoiceOut _out = VoiceOut();
   final _events=ValueNotifier<VoiceEventKind?>(null);
+
+  /// This conversation, for Claude or ChatGPT to check later.
+  late final VoiceJournal _journal = _newJournal();
+
+  /// What VIMO wrote down for each entry, before anyone changed it.
+  final Map<String, (String, double, String?)> _vimoGave = {};
+
+  void _beginJournal() => _journal.begin({
+    'app': vimoAppVersion,
+    'platform': kIsWeb ? 'web ${defaultTargetPlatform.name}' : defaultTargetPlatform.name,
+    'language': _locale,
+    'hearing': _capture != null
+        ? _capture!.controller.speechToText.name
+        : (_engine?.name ?? 'system'),
+    'live_words': _capture != null && voiceLiveWords().enabled,
+    'cows': cowNames(),
+  });
+
+  /// What the owner changed by hand on the report, against what VIMO had
+  /// written down.
+  void _noteHandFixes(List<VoiceMilkEntry> entries) {
+    final now = {for (final e in entries) e.id: e};
+    for (final MapEntry(key: id, value: (cow, litres, session)) in _vimoGave.entries) {
+      final e = now[id];
+      if (e == null) {
+        _journal.fixedByHand({'cow': cow, 'field': 'entry', 'from': '$cow ${_litreWord(litres)} L', 'to': 'removed'});
+        continue;
+      }
+      if (e.cow != cow) _journal.fixedByHand({'field': 'cow', 'from': cow, 'to': e.cow});
+      if (e.litres != litres) {
+        _journal.fixedByHand({'cow': e.cow, 'field': 'litres', 'from': litres, 'to': e.litres});
+      }
+      if (session != null && e.sessionOverride != session) {
+        _journal.fixedByHand({'cow': e.cow, 'field': 'session', 'from': session, 'to': e.sessionOverride});
+      }
+    }
+    for (final e in entries) {
+      if (e.heard.isEmpty && !_vimoGave.containsKey(e.id) && !_restored.contains(e.id)) {
+        _journal.fixedByHand({'cow': e.cow, 'field': 'entry', 'from': 'missing', 'to': '${e.cow} ${_litreWord(e.litres)} L'});
+      }
+    }
+    _vimoGave.clear();
+  }
+
+  /// Entries of an earlier visit, brought back from the draft.
+  Set<String> _restored = const {};
   bool _saveFailed=false,_hearing=false;
   bool get _living => companionFlag('vimoLivingMascot') &&
       (kDebugMode || (canManageRanch && companionFlag('mascotLab')));
@@ -705,6 +751,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
           ),
         ),
       );
+      _restored = {for (final e in _entries) e.id};
       for (final e in _entries) {
         _lines.add(_Line(_LineKind.entry, '', entryId: e.id));
       }
@@ -713,6 +760,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _settleOldDraft();
       if (mounted && !_report) await _start();
+      if (mounted) await settleTalksChoice(context, () => !_running && !_report && !_askingDraft);
     });
   }
 
@@ -779,6 +827,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _running = false;
+    if (_entries.isNotEmpty) {
+      _journal.result({'left_as_draft': _entries.length});
+    }
+    unawaited(_journal.flush());
     _restart?.cancel();
     _sleep?.cancel();
     for (final sub in _engineSubs) {
@@ -816,6 +868,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       return;
     }
     _foreground = state == AppLifecycleState.resumed;
+    if (!_foreground) unawaited(_journal.flush());
     if (_foreground) {
       // Capture never resumes by itself: the card asks for a tap.
       if (_capture != null) return;
@@ -1069,6 +1122,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       'cows': cowNames().length,
     });
     unawaited(_logLocales());
+    _beginJournal();
     _micError = null;
     _micProblem = null;
     _keepAwake(true);
@@ -1154,6 +1208,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     unawaited(VoiceBank.warm(() => mounted && _foreground && !_report));
     final ready = await _capture!.initialize();
     if (!mounted) return;
+    _beginJournal();
     setState(() {
       _initialised = true;
       _micError = null;
@@ -1585,6 +1640,15 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       'confidence': _lastConfidence,
       'phase': _phase.name,
     });
+    final timing = _capture?.controller.timing;
+    _journal.heard(
+      words,
+      alternatives: alternatives.skip(1).toList(),
+      phase: _phase.name,
+      firstWordsMs: timing?.firstWordsMs,
+      wordsMs: timing?.wordsMs,
+      live: timing?.live,
+    );
     _handle(alternatives);
   }
 
@@ -1595,10 +1659,11 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     final text = _tamilReplies ? say.ta : say.en;
     VoiceDiagnostics.log('reply', {'text': say.en, 'phase': _phase.name});
     if (show) _line(_LineKind.vimo, text);
+    final record = _journal.said(text, say.en);
     final epoch = _speechEpoch;
     _speech = _speech.then((_) async {
       if (!mounted || epoch != _speechEpoch || !_foreground) return;
-      final heard = await _speakNow(say);
+      final heard = await _speakNow(say, record);
       if (showIfSilent && !heard && mounted && epoch == _speechEpoch) {
         _line(_LineKind.vimo, text);
       }
@@ -1610,7 +1675,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   /// First the recorded Tamil voice when this phone already has that reply,
   /// then the phone's own Tamil voice. The mouth follows what is really
   /// heard, never a guess.
-  Future<bool> _voice(_Say say) async {
+  Future<bool> _voice(_Say say, Json? record) async {
     final watch = Stopwatch()..start();
     var heard = false;
 
@@ -1637,6 +1702,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         audio: clip,
         onStart: () {
           heard = true;
+          _journal.sounding(record);
           if (mounted && _speaking && !_talking) setState(() => _talking = true);
         },
       );
@@ -1654,6 +1720,15 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         'heard': heard,
         'ms': watch.elapsedMilliseconds,
       });
+      _journal.spoken(
+        record,
+        outcome: switch (outcome) {
+          SpeakOutcome.done => 'heard',
+          SpeakOutcome.stopped => heard ? 'stopped' : 'not_spoken',
+          SpeakOutcome.failed || SpeakOutcome.blocked => 'silent',
+        },
+        by: clip != null ? 'recorded' : 'phone $language',
+      );
       return outcome;
     }
 
@@ -1692,7 +1767,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     return clip;
   }
 
-  Future<bool> _speakNow(_Say say) async {
+  Future<bool> _speakNow(_Say say, Json? record) async {
     if (!mounted) return false;
     if (!_running) {
       // The microphone is off (a permission or speech service problem):
@@ -1716,7 +1791,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     if (!current()) return false;
     var heard = false;
     try {
-      heard = await _voice(say);
+      heard = await _voice(say, record);
     } catch (error) {
       VoiceDiagnostics.log('tts_error', {'error': '$error'});
     }
@@ -1924,6 +1999,22 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       'intent': reply?.intent,
       'entries': reply?.entries.length,
     });
+    _journal.understood({
+      'read_by': 'gemini',
+      'gemini': reply == null
+          ? 'unusable'
+          : {
+              'intent': reply.intent,
+              'entries': [
+                for (final e in reply.entries)
+                  {
+                    'cow': e.cow ?? e.cowWords,
+                    'litres': e.litresChoices.isEmpty ? e.litres : e.litresChoices,
+                    'session': e.session,
+                  },
+              ],
+            },
+    });
     if (reply == null || reply.intent != 'milk_record' || reply.entries.length != 1) {
       // Unclear, not milk, or several cows: VIMO asks instead.
       if (reply?.intent == 'not_milk') {
@@ -2000,6 +2091,11 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   void _handle(List<String> alternatives, {String? typedSession}) {
     if (_report || _geminiBusy) return;
+    if (typedSession != null) {
+      _journal
+        ..heard(alternatives.first, typed: true, phase: _phase.name)
+        ..understood({'chosen_session': typedSession});
+    }
     _heardCowWords = null;
     final pending = _pending;
     // When VIMO asked "Maina or Meena?", only those cows are possible.
@@ -2029,6 +2125,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
           'index': pick.index,
           'of': pending.choices.length,
         });
+        _journal.understood({'read_by': 'rules', 'intent': 'cow_choice', 'cow': pick.command.cow?.name});
         if (typed) {
           _sleep?.cancel();
         } else {
@@ -2064,8 +2161,24 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
           ? null
           : {'cow': _pending!.cow, 'liters': _pending!.litres},
     });
+    _journal.understood({
+      'read_by': 'rules',
+      'intent': reading.intent,
+      'cow': command.cow?.name,
+      'cow_match': command.cow == null
+          ? null
+          : (command.cow!.score * 100).round() / 100,
+      'cow_sure': command.cow == null ? null : command.cowIsSure,
+      'could_be_cows': command.closeCows.length > 1 ? command.closeCows : null,
+      'litres': command.litres,
+      'could_be_litres': command.quantityOptions.isEmpty ? null : command.quantityOptions,
+      'session': command.session,
+      'yesterday': command.yesterday,
+      if (command.text != alternatives.first) 'after_learned_words': command.text,
+    });
     if (command.isEmpty && !command.wake) {
       if (!typed) _noteOffTopic();
+      if (_phase == _VoicePhase.sleeping) _journal.notForVimo();
       return;
     }
 
@@ -2076,7 +2189,12 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       cows: cowNames(),
       aliases: aliases,
     );
+    // Questions and "no milk today" are clear as they are; no cow or litres
+    // is missing from them.
+    final asksOrTells = command.howMuch || command.whoIsLeft || command.noMilk;
     final eligibleForSuggestion = pending == null &&
+        !asksOrTells &&
+        command.notCow == null &&
         (typed || _phase == _VoicePhase.awake || command.wake) &&
         command.hasMilkUnit &&
         !command.sale &&
@@ -2115,14 +2233,14 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       }
     }
     if (typed) {
-      if ((!const {
+      if (!asksOrTells && ((!const {
             'milk_record',
             'edit_last',
             'yes',
             'no',
             'delete_last',
           }.contains(full.intent)) ||
-          (command.cow == null && pending == null && !command.hasMilkUnit)) {
+          (command.cow == null && pending == null && !command.hasMilkUnit))) {
         _notUnderstood(command);
         return;
       }
@@ -2133,9 +2251,13 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       return;
     }
     if (_phase == _VoicePhase.sleeping) {
-      if (!command.wake) return; // Not for VIMO: ordinary talk nearby.
+      if (!command.wake) {
+        _journal.notForVimo(); // Ordinary talk nearby.
+        return;
+      }
       _line(_LineKind.me, command.text);
-      final hasMore = command.hasEntryData || command.finish || command.cancel;
+      final hasMore =
+          command.hasEntryData || command.finish || command.cancel || asksOrTells;
       _wake(silent: hasMore);
       if (hasMore) _process(command);
       return;
@@ -2157,14 +2279,50 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       return;
     }
     if (c.sale && !c.cowIsSure) {
-      _sayNotSale();
+      _sayNotSale(said: c.saleSaid);
+      return;
+    }
+    if (c.whoIsLeft || c.howMuch) {
+      _answerLitres(c);
+      return;
+    }
+    if (c.noMilk && (c.cowIsSure || (c.cow == null && _pending?.cow != null))) {
+      _noteNoMilk(c.cow?.name ?? _pending!.cow!);
+      return;
+    }
+    // "கருப்பி இல்ல" to "கருப்பிக்கு 5 லிட்டர். சேர்க்கவா?": only the cow is wrong.
+    final waiting = _pending;
+    if (waiting != null &&
+        waiting.cow != null &&
+        c.no &&
+        c.cowIsSure &&
+        c.cow?.name == waiting.cow &&
+        c.litres == null) {
+      waiting
+        ..cow = null
+        ..choices = const [];
+      _askCow();
       return;
     }
     // A correction with nothing pending fixes the entry just saved.
-    if (c.correction &&
-        _pending == null &&
+    if (_pending == null &&
         (_phase == _VoicePhase.awake || _phase == _VoicePhase.sleeping) &&
-        _correctLast(c)) {
+        (c.correction && _correctLast(c) || _correctLastCow(c))) {
+      return;
+    }
+    // Only his name: "ஹே விமோ". He listens; a waiting question comes again.
+    if (c.wake && c.rest.isEmpty) {
+      switch (_phase) {
+        case _VoicePhase.confirmAdd when _pending != null:
+          _askConfirm();
+        case _VoicePhase.confirmUndo when _entries.isNotEmpty:
+          _askUndo();
+        case _VoicePhase.askCow || _VoicePhase.askLitres when _pending != null:
+          _evaluate();
+        default:
+          _journal.did('listening');
+          _say(const _Say('சொல்லுங்க.', 'Sollunga.', 'Yes?'));
+      }
       return;
     }
     switch (_phase) {
@@ -2176,6 +2334,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
           _commit();
         } else if (c.no || c.cancel) {
           _pending = null;
+          _journal.did('dropped');
           setState(() => _phase = _VoicePhase.awake);
           _say(
             const _Say(
@@ -2214,6 +2373,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
             _askUndo();
           } else if ((c.cancel || c.no) && _pending != null) {
             _pending = null;
+            _journal.did('dropped');
             setState(() => _phase = _VoicePhase.awake);
             _say(
               const _Say(
@@ -2294,6 +2454,9 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       if (spoken != null && spoken.kind != SpokenAnimalKind.similarCow) {
         pending.spoken = spoken;
       }
+    } else if (pending.cow != null && c.litres != null && c.hasOtherWords) {
+      // "மீனாவுக்கு எத்தனை லிட்டர்?" "ராணி அஞ்சு லிட்டர்": maybe not for Meena.
+      pending.needsConfirmation = true;
     }
     if (c.quantityOptions.isNotEmpty || c.invalidQuantity) {
       pending.litres = null;
@@ -2336,6 +2499,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
           requiresSessionConfirmation: true,
         ),
     ];
+    for (final e in staged) {
+      _vimoGave[e.id] = (e.cow, e.litres, e.sessionOverride);
+      _journal.did('entry_added', {'cow': e.cow, 'litres': e.litres, 'session': e.sessionOverride});
+    }
     setState(() => _entries.addAll(staged));
     unawaited(_storeVoiceDraft(_entries));
     _openReport();
@@ -2421,11 +2588,121 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     );
   }
 
+  /// "மொத்தம் எவ்வளவு?", "கண்மணி எவ்வளவு?", "எந்த மாடு பாக்கி?": what is on
+  /// the list so far. A question of VIMO's own keeps waiting.
+  void _answerLitres(VoiceCommand c) {
+    _offTopic = 0;
+    if (c.whoIsLeft) {
+      final left = [
+        for (final cow in cowNames())
+          if (_sessionTotal(cow) == 0 && _recordedNow(cow) == 0 && !isDryCow(cow)) cow,
+      ];
+      _journal.did('answered', {'cows_left': left.length});
+      final some = left.take(5);
+      final more = left.length - some.length;
+      _say(
+        left.isEmpty
+            ? const _Say('எல்லா மாட்டுக்கும் பதிவாச்சு.', 'Ella maatukkum padhivaachu.', 'Every cow is done.')
+            : _Say(
+                '${some.map(_name).join(', ')}${more > 0 ? ', இன்னும் $more மாடு' : ''} பாக்கி.',
+                '${some.join(', ')}${more > 0 ? ', innum $more maadu' : ''} baaki.',
+                '${some.join(', ')}${more > 0 ? ' and $more more' : ''} left.',
+              ),
+      );
+      return;
+    }
+    final cow = c.cowIsSure ? c.cow!.name : null;
+    final total = cow == null
+        ? _entries.fold<double>(0, (sum, e) => sum + e.litres)
+        : _sessionTotal(cow);
+    final cows = _entries.map((e) => e.cow).toSet().length;
+    final n = _litreWord(total);
+    _journal.did('answered', {'cow': cow, 'litres': total});
+    if (total == 0) {
+      _say(
+        cow == null
+            ? const _Say('இன்னும் எதுவும் சேர்க்கல.', 'Innum edhuvum add pannala.', 'Nothing added yet.')
+            : _Say(
+                '${tamilDative(_name(cow))} இன்னும் சேர்க்கல.',
+                '$cow-ku innum add pannala.',
+                'Nothing for $cow yet.',
+              ),
+      );
+      return;
+    }
+    _say(
+      cow == null
+          ? _Say('இதுவரை $cows மாட்டுக்கு $n லிட்டர்.', 'Idhuvarai $cows maatukku $n litre.', '$n litres from $cows cows so far.')
+          : _Say('${tamilDative(_name(cow))} $n லிட்டர்.', '$cow-ku $n litre.', '$n litres for $cow.'),
+    );
+  }
+
+  /// "கருப்பி பால் கறக்கல": nothing to write down, and nothing to ask.
+  void _noteNoMilk(String cow) {
+    _offTopic = 0;
+    _pending = null;
+    setState(() => _phase = _VoicePhase.awake);
+    _journal.did('no_milk', {'cow': cow});
+    _say(
+      _Say(
+        'சரி, ${tamilDative(_name(cow))} எதுவும் சேர்க்கல.',
+        'Sari, $cow-ku edhuvum add pannala.',
+        'Okay, nothing for $cow.',
+      ),
+    );
+  }
+
+  /// "இல்ல, லட்சுமி" or "கண்மணி இல்ல லட்சுமி" after an entry: the amount was
+  /// right, the cow was not.
+  bool _correctLastCow(VoiceCommand c) {
+    if (_entries.isEmpty || !c.cowIsSure || c.cow == null) return false;
+    if (c.litres != null || c.quantityOptions.isNotEmpty) return false;
+    if (c.notCow == null && !(c.no && !c.noMilk)) return false;
+    final target = _entries.last, was = target.cow, cow = c.cow!.name;
+    if (cow == was || (c.notCow != null && c.notCow != was)) return false;
+    // Doubtful for that cow: asked as a new entry instead.
+    if (_sessionTotal(cow) > 0 || _recordedNow(cow) > 0 || isDryCow(cow)) return false;
+    _journal.did('entry_corrected', {'cow': cow, 'from': was, 'litres': target.litres});
+    if (_vimoGave.containsKey(target.id)) {
+      _vimoGave[target.id] = (cow, target.litres, target.sessionOverride);
+    }
+    setState(() {
+      target.cow = cow;
+      _phase = _VoicePhase.awake;
+    });
+    unawaited(_storeVoiceDraft(_entries));
+    _signal(VoiceEventKind.entryCorrected);
+    VoiceDiagnostics.log('entry_corrected', {'cow': cow, 'liters': target.litres});
+    HapticFeedback.lightImpact();
+    final n = _litreWord(target.litres);
+    _say(
+      _Say(
+        'சரி, ${tamilDative(_name(cow))} $n லிட்டர் என்று மாற்றினேன்.',
+        'Sari, $cow-ku $n litre-nu maathiten.',
+        'Changed to $n litres for $cow.',
+      ),
+    );
+    _armSleep();
+    return true;
+  }
+
   /// Milk to a person is a sale: voice mode records milking only.
-  void _sayNotSale() {
+  void _sayNotSale({bool said = true}) {
+    _journal.did('refused_sale');
     _signal(VoiceEventKind.saleRejected);
     _pending = null;
     setState(() => _phase = _VoicePhase.awake);
+    if (!said) {
+      // "ராணிக்கு 5 லிட்டர்": a person, or a cow heard wrong. True of both.
+      _say(
+        const _Say(
+          'அந்தப் பெயரில் மாடு இல்ல. கறந்த பால் மட்டும் பதிவாகும். மாடு பெயரும் லிட்டரும் சொல்லுங்க.',
+          'Andha perla maadu illa. Karandha paal mattum padhivaagum. Maadu perum litre-um sollunga.',
+          'No cow has that name. Only milking is recorded here. Say the cow and the litres.',
+        ),
+      );
+      return;
+    }
     _say(
       const _Say(
         'இது பால் விற்பனை போல இருக்கு. இங்கே கறந்த பால் மட்டும் பதிவாகும். மாடு பெயரும் லிட்டரும் சொல்லுங்க.',
@@ -2444,6 +2721,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         ? _entries.last
         : _entries.lastWhere((e) => e.cow == cow, orElse: () => _entries.last);
     if (cow != null && target.cow != cow) return false;
+    _journal.did('entry_corrected', {'cow': target.cow, 'from': target.litres, 'litres': litres});
+    if (_vimoGave.containsKey(target.id)) {
+      _vimoGave[target.id] = (target.cow, litres, target.sessionOverride);
+    }
     setState(() {
       target.litres = litres;
       _litreFields[target.id]?.text = _litreWord(litres);
@@ -2484,6 +2765,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       final again =
           pending.askedChoices == key || keys.length < pending.choices.length;
       pending.askedChoices = key;
+      _journal.did('asked_which_cow', {'choices': pending.choices});
       _say(
         again
             ? _whichCowByPlace(pending.choices)
@@ -2534,6 +2816,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     );
   }
 
+  /// Already in the milk records for this milking.
+  double _recordedNow(String cow) =>
+      milkRecordedFor(cow, milkSessionForTime(DateTime.now()), todayDate());
+
   double _sessionTotal(String cow) {
     double total = 0;
     for (final e in _entries) {
@@ -2545,6 +2831,11 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   void _askCow() {
     setState(() => _phase = _VoicePhase.askCow);
     final pending = _pending;
+    _journal.did('asked_cow', {
+      'litres': pending?.litres,
+      'animal': pending?.spoken?.kind.name,
+      'name': pending?.spoken?.name ?? pending?.spoken?.heard,
+    });
     final litres = pending?.litres;
     final spoken = pending?.spoken;
     // Said once: asking again is just "Which cow?".
@@ -2610,6 +2901,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     setState(() => _phase = _VoicePhase.askLitres);
     final cow = _pending?.cow ?? '';
     final options = _pending?.quantities.map(_litreWord).toList() ?? [];
+    _journal.did('asked_litres', {'cow': cow, 'choices': options.isEmpty ? null : options});
     if (options.length > 1) {
       _say(
         _Say(
@@ -2639,12 +2931,19 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     final cow = pending.cow!;
     final n = _litreWord(pending.litres!);
     final already = _sessionTotal(cow);
-    final recorded = milkRecordedFor(
-      cow,
-      milkSessionForTime(DateTime.now()),
-      todayDate(),
-    );
+    final recorded = _recordedNow(cow);
     if (already>0 || recorded>0) _signal(VoiceEventKind.duplicateWarned);
+    _journal.did('asked_confirm', {
+      'cow': cow,
+      'litres': pending.litres,
+      'because': [
+        if (already > 0 || recorded > 0) 'already_has_milk',
+        if (!pending.cowSure) 'cow_not_sure',
+        if (pending.litres! > 30) 'large_amount',
+        if (isDryCow(cow)) 'dry_cow',
+        if (pending.needsConfirmation) 'reading_not_sure',
+      ],
+    });
     if (already > 0) {
       final m = _litreWord(already);
       _say(
@@ -2720,6 +3019,13 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     if (kIsWeb) _feedback(0);
     UiSound.play(DevicePerformance.fast ? UiSoundKind.success : UiSoundKind.calfBell);
     _line(_LineKind.entry, '', entryId: entry.id);
+    _vimoGave[entry.id] = (entry.cow, entry.litres, entry.sessionOverride);
+    _journal.did('entry_added', {
+      'cow': entry.cow,
+      'litres': entry.litres,
+      'session': entry.sessionOverride,
+      if (pending.yesterday) 'day': 'yesterday',
+    });
     VoiceDiagnostics.log('entry_added', {
       'cow': entry.cow,
       'liters': entry.litres,
@@ -2750,6 +3056,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       return;
     }
     final last = _entries.last;
+    _journal.did('asked_undo', {'cow': last.cow, 'litres': last.litres});
     setState(() => _phase = _VoicePhase.confirmUndo);
     final n = _litreWord(last.litres);
     _say(
@@ -2764,6 +3071,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   void _undo() {
     if (_entries.isEmpty) return;
     final removed = _entries.removeLast();
+    _vimoGave.remove(removed.id);
+    _journal.did('entry_removed', {'cow': removed.cow, 'litres': removed.litres});
     _signal(VoiceEventKind.entryUndone);
     UiSound.play(UiSoundKind.undo);
     _feedback(0);
@@ -2783,6 +3092,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   String get _exampleCow => exampleCowName();
 
   void _notUnderstood(VoiceCommand c) {
+    _journal.did('not_understood');
     _noteOffTopic();
     if (c.yes) {
       _say(
@@ -2809,6 +3119,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   void _onMissed() {
     if (!mounted || !_running || _report) return;
     VoiceDiagnostics.log('asr_missed_reply', const {});
+    _journal.missed('no answer from the hearing service in time');
     _signal(VoiceEventKind.offTopic);
     _say(
       const _Say(
@@ -2823,6 +3134,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   void _finish() {
     if (_report || _finishAfterSpeech) return;
+    _journal.did('opened_report', {'entries': _entries.length});
     _sleep?.cancel();
     _pending = null;
     if (!_running || _micProblem != null) {
@@ -3177,6 +3489,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       final saved = List<VoiceMilkEntry>.of(_entries);
       final count = await saveVoiceMilkEntries(_entries);
       VoiceDiagnostics.log('saved', {'entries': count, 'liters': total});
+      _noteHandFixes(saved);
+      _journal.result({'saved_entries': count, 'litres': total});
       _entries.clear();
       // Only after the existing milk write succeeded: learn from it.
       _learnFromSaved(saved);
@@ -3306,10 +3620,12 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         backgroundColor: Ink.canvasTop,
         extendBodyBehindAppBar: true,
         appBar: AppBar(
-          title: AppText(
-            _report
-                ? bi('Voice milk report', 'குரல் பால் அறிக்கை')
-                : bi('Voice milk', 'குரல் பால் பதிவு'),
+          title: _OneLine(
+            child: AppText(
+              _report
+                  ? bi('Voice milk report', 'குரல் பால் அறிக்கை')
+                  : bi('Voice milk', 'குரல் பால் பதிவு'),
+            ),
           ),
           leading: const _BackButton(),
           actions: [
@@ -3340,15 +3656,20 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
                           size: 16,
                           color: Ink.violetDeep,
                         ),
-                        const SizedBox(width: Space.s4),
-                        Text(
-                          locale.short,
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                            color: Ink.violetDeep,
+                        // On a narrow phone the title needs the room more.
+                        if (MediaQuery.sizeOf(context).width < 350)
+                          Semantics(label: locale.short)
+                        else ...[
+                          const SizedBox(width: Space.s4),
+                          Text(
+                            locale.short,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: Ink.violetDeep,
+                            ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ),
@@ -3563,15 +3884,18 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
                           color: Ink.deepPurple,
                         ),
                       ),
-                      AppText(
-                        bi(
-                          '$cows cows · ${_entries.length} entries',
-                          '$cows மாடு · ${_entries.length} பதிவு',
-                        ),
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: Ink.muted,
+                      _OneLine(
+                        gap: Space.s8,
+                        child: AppText(
+                          bi(
+                            '$cows cows · ${_entries.length} entries',
+                            '$cows மாடு · ${_entries.length} பதிவு',
+                          ),
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: Ink.muted,
+                          ),
                         ),
                       ),
                     ],
@@ -3765,12 +4089,15 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
                           color: Ink.navy,
                         ),
                       ),
-                      Text(
-                        '${bi('Added', 'சேர்க்கப்பட்டது')} · ${_clock(entry.at)}',
-                        style: TextStyle(
-                          fontSize: 13,
-                          letterSpacing: 0,
-                          color: Ink.muted,
+                      _OneLine(
+                        gap: Space.s8,
+                        child: Text(
+                          '${bi('Added', 'சேர்க்கப்பட்டது')} · ${_clock(entry.at)}',
+                          style: TextStyle(
+                            fontSize: 13,
+                            letterSpacing: 0,
+                            color: Ink.muted,
+                          ),
                         ),
                       ),
                     ],
@@ -4289,6 +4616,26 @@ class _SecondaryPill extends StatelessWidget {
           ],
         ),
       ),
+    ),
+  );
+}
+
+/// A short text that stays on one line: on a narrow phone it gets a little
+/// smaller instead of breaking or losing its end.
+class _OneLine extends StatelessWidget {
+  final Widget child;
+
+  /// Room kept free after the text, before what stands beside it.
+  final double gap;
+  const _OneLine({required this.child, this.gap = 0});
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsetsDirectional.only(end: gap),
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: AlignmentDirectional.centerStart,
+      child: child,
     ),
   );
 }

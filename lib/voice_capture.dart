@@ -330,6 +330,13 @@ class UnavailableSpeechToText implements SpeechToTextService {
       throw const SpeechServiceFailure(CaptureError.recognitionUnavailable);
 }
 
+/// How long the owner waited for the words of one sentence.
+class SentenceTiming {
+  final bool live;
+  final int? firstWordsMs, wordsMs;
+  const SentenceTiming({this.live = false, this.firstWordsMs, this.wordsMs});
+}
+
 /// Owns the microphone for one voice screen.
 class VoiceCaptureController {
   VoiceCaptureController({
@@ -359,6 +366,23 @@ class VoiceCaptureController {
   LiveWords? live;
   final bool onDemand;
   int _ticketEpoch = 0, _lastResolved = 0;
+
+  DateTime? _speechAt, _speechEndedAt;
+  int? _firstWordsMs;
+
+  /// How quick the last sentence was: from the start of speech to its first
+  /// words, and from its end to the full words.
+  SentenceTiming timing = const SentenceTiming();
+
+  void _measure({required bool live}) {
+    final ended = _speechEndedAt;
+    timing = SentenceTiming(
+      live: live,
+      firstWordsMs: _firstWordsMs,
+      wordsMs: ended == null ? null : _clock().difference(ended).inMilliseconds,
+    );
+    _firstWordsMs = null;
+  }
 
   /// Words came over the present link: worth opening again when it ends.
   bool _linkUsed = false;
@@ -609,7 +633,12 @@ class VoiceCaptureController {
         if (open) _setRecovering(true);
       case CapturePhaseEvent(phase: 'recovered'):
         _setRecovering(false);
+      case CapturePhaseEvent(phase: 'speech-end'):
+        _speechEndedAt = _clock();
       case CapturePhaseEvent(phase: 'speech-start'):
+        _speechAt = _clock();
+        _speechEndedAt = null;
+        _firstWordsMs = null;
         if (_phase == CapturePhase.listening || _phase == CapturePhase.processing) {
           _activity.add(null);
         }
@@ -681,7 +710,12 @@ class VoiceCaptureController {
         if (_phase == CapturePhase.listening ||
             _phase == CapturePhase.processing) {
           final text = event.text.trim();
-          if (text.isNotEmpty) _partials.add(text);
+          if (text.isEmpty) return;
+          final began = _speechAt;
+          if (began != null) {
+            _firstWordsMs ??= _clock().difference(began).inMilliseconds;
+          }
+          _partials.add(text);
         }
       case 'final':
         if (onDemand && (event.utterance <= _lastResolved || !_liveClips.containsKey(event.utterance))) return;
@@ -702,6 +736,7 @@ class VoiceCaptureController {
             keepClip?.call(text, clip.wav);
           } catch (_) {}
         }
+        _measure(live: true);
         _transcripts.add(text);
       case 'empty':
         _liveClips.remove(event.utterance);
@@ -795,7 +830,10 @@ class VoiceCaptureController {
           _liveClips.isEmpty) {
         _set(CapturePhase.listening);
       }
-      if (text != null && text.trim().isNotEmpty) _transcripts.add(text.trim());
+      if (text != null && text.trim().isNotEmpty) {
+        _measure(live: false);
+        _transcripts.add(text.trim());
+      }
     } on SpeechMissed catch (miss) {
       if (!isCurrent(generation)) return;
       _log('asr_missed', {

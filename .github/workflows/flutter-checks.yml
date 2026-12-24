@@ -20,7 +20,7 @@ jobs:
       - name: Voice training scripts (Python)
         run: |
           pip install --quiet pytest
-          python -m pytest -q tools/voice_training/tests
+          python -m pytest -q tools/voice_training/tests tools/voice_review/tests
       - name: Voice bridge and browser capture checks
         id: voice
         continue-on-error: true

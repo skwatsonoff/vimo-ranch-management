@@ -1447,6 +1447,21 @@ service cloud.firestore {
         && request.resource.data.updatedAt == request.time;
     }
 
+    // What a person says to VIMO and what VIMO does, as text, for people who
+    // agreed (lib/voice_conversations.dart). Only that person reads or
+    // deletes it here; the review reads it as a service account
+    // (tools/voice_review).
+    match /voice_conversations/{uid}/visits/{visitId} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn()
+        && request.auth.uid == uid
+        && visitId.matches('[0-9]{8}T[0-9]{6}Z')
+        && request.resource.data.keys().hasOnly(['json', 'updatedAt'])
+        && request.resource.data.json is string
+        && request.resource.data.json.size() < 500000
+        && request.resource.data.updatedAt == request.time;
+    }
+
     // What VIMO learned from the owner's recordings (cow names as the
     // owner says them). Written only by the training workflow (a service
     // account); the owner's phone reads it before listening.

@@ -674,8 +674,8 @@ class _VoiceBridgeScreenState extends State<VoiceBridgeScreen> {
       builder: (context) => AlertDialog(
         title: Text(bi('Delete my VIMO learning data?', 'என் VIMO கற்றல் தரவை நீக்கவா?')),
         content: Text(bi(
-          'Deletes the examples and voice samples you contributed from Drive, and turns learning off for you. Milk records are not touched.',
-          'நீங்கள் கொடுத்த உதாரணங்களும் குரல் மாதிரிகளும் Drive-இலிருந்து நீக்கப்படும்; உங்களுக்குக் கற்றல் நிறுத்தப்படும். பால் பதிவுகள் மாறாது.',
+          'Deletes the examples and voice samples you contributed from Drive and your kept talks with VIMO, and turns learning off for you. Milk records are not touched.',
+          'நீங்கள் கொடுத்த உதாரணங்களும் குரல் மாதிரிகளும் Drive-இலிருந்தும், சேமித்த VIMO உரையாடல்களும் நீக்கப்படும்; உங்களுக்குக் கற்றல் நிறுத்தப்படும். பால் பதிவுகள் மாறாது.',
         )),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: Text(bi('Cancel', 'ரத்து'))),
@@ -686,6 +686,7 @@ class _VoiceBridgeScreenState extends State<VoiceBridgeScreen> {
     if (sure != true) return;
     setState(() => _busy = true);
     try {
+      await deleteMyTalks();
       await bridge.call('deleteMine');
       await bridge.refresh();
       if (mounted) snack(context, bi('Deleted', 'நீக்கப்பட்டது'), tone: SnackTone.success);
@@ -844,6 +845,19 @@ class _VoiceBridgeScreenState extends State<VoiceBridgeScreen> {
                     style: const TextStyle(fontSize: 13),
                   ),
                 ),
+              SwitchListTile.adaptive(
+                key: const ValueKey('vimo-talks-switch'),
+                title: Text(
+                  bi('Keep my talks with VIMO', 'என் VIMO உரையாடல்களைச் சேமி'),
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                subtitle: Text(_talksExplained()),
+                value: _talksChoice() == true,
+                onChanged: (v) async {
+                  await setSetting(accountSetting(_keepTalks), v);
+                  if (mounted) setState(() {});
+                },
+              ),
               const SizedBox(height: 8),
               TextButton(
                 onPressed: _busy ? null : _deleteMine,

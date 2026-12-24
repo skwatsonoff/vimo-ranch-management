@@ -295,6 +295,17 @@ void main() {
       await say('5 இல்லை 6 லிட்டர்');
       expect(spoken.last, contains('6 லிட்டர் என்று மாற்றினேன்'));
 
+      // Asleep again: talk nearby changes nothing, his name with a question or
+      // a correction wakes him and is answered at once.
+      await tester.pump(const Duration(seconds: 20));
+      await settle();
+      final before = spoken.length;
+      await say('மைனா 9 லிட்டர் குடுக்குமாம்');
+      expect(spoken, hasLength(before));
+      await say('ஹே விமோ மொத்தம் எவ்வளவு');
+      expect(spoken.last, 'இதுவரை 1 மாட்டுக்கு 6 லிட்டர்.');
+      expect(spoken, hasLength(before + 1));
+
       // Milk sold to a person is never taken as milking.
       await say('செல்விக்கு 2 லிட்டர் பால் விற்றேன்');
       expect(spoken.last, contains('விற்பனை'));

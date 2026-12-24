@@ -280,7 +280,7 @@ class _CompanionSettingsState extends State<CompanionSettings> {
         if (companionFlag("softIdle"))
           DropdownButton<int>(value:toInt(settingValue(accountSetting("softIdleMinutes"),5)).clamp(1,15),
             items:[for(int i=1;i<=15;i++)DropdownMenuItem(value:i,child:Text("$i நிமிடங்கள்"))],
-            onChanged:(i) async {await setSetting(accountSetting("softIdleMinutes"),i);if(mounted)setState((){});}), 
+            onChanged:(i) async {await setSetting(accountSetting("softIdleMinutes"),i);if(mounted)setState((){});}),
         if (kIsWeb) ...[
           const Divider(),
           const Text('குரல் மாதிரி • ஒவ்வொரு புதிய மாதிரியும் இலவச அளவில் ஒரு அழைப்பைப் பயன்படுத்தும்.'),
