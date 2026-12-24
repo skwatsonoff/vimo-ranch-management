@@ -234,8 +234,8 @@ Future<String> askAboutVoiceDraft(
       title: Text(bi('Unsaved voice entries', 'சேமிக்காத குரல் பதிவுகள்')),
       content: Text(
         bi(
-          'From $day ${_clock(first)}: $cows cows · ${formatLitres(total)}. Save them with their own time, or delete them?',
-          '$day ${_clock(first)} முதல்: $cows மாடு · ${formatLitres(total)}. அவற்றின் நேரத்துடன் சேமிக்கவா, நீக்கவா?',
+          'From $day ${_clock(first)}: $cows cows · ${_exactLitres(total)}. Save them with their own time, or delete them?',
+          '$day ${_clock(first)} முதல்: $cows மாடு · ${_exactLitres(total)}. அவற்றின் நேரத்துடன் சேமிக்கவா, நீக்கவா?',
         ),
       ),
       actions: [
@@ -364,6 +364,10 @@ String _litreWord(double v) {
       ? rounded.toStringAsFixed(0)
       : rounded.toString();
 }
+
+/// An amount as it was heard: "மூணே கால்" is 3.25 L on the screen as well.
+/// Elsewhere the app rounds to one place; here the owner checks the entry.
+String _exactLitres(double v) => '${_litreWord(v)} L';
 
 /// What VIMO says: Tamil script, the same in Latin letters (for phones with
 /// no Tamil voice), and English.
@@ -806,8 +810,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         snack(
           context,
           bi(
-            'Saved $count entries · ${formatLitres(total)}',
-            '$count பதிவுகள் சேமிக்கப்பட்டன · ${formatLitres(total)}',
+            'Saved $count entries · ${_exactLitres(total)}',
+            '$count பதிவுகள் சேமிக்கப்பட்டன · ${_exactLitres(total)}',
           ),
           tone: SnackTone.success,
         );
@@ -3508,8 +3512,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         snack(
           context,
           bi(
-            'Saved $count entries · ${formatLitres(total)}',
-            '$count பதிவுகள் சேமிக்கப்பட்டன · ${formatLitres(total)}',
+            'Saved $count entries · ${_exactLitres(total)}',
+            '$count பதிவுகள் சேமிக்கப்பட்டன · ${_exactLitres(total)}',
           ),
           tone: SnackTone.success,
           messenger: messenger,
@@ -3875,7 +3879,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
                     children: [
                       CountUpText(
                         value: total,
-                        format: formatLitres,
+                        format: (v) => v == total ? _exactLitres(v) : formatLitres(v),
                         style: TextStyle(
                           fontSize: Gold.t27,
                           height: 1.1,
@@ -3985,7 +3989,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
             Padding(
               padding: const EdgeInsets.only(right: Space.s8),
               child: ActionChip(
-                label: Text(formatLitres(litres)),
+                label: Text(_exactLitres(litres)),
                 onPressed: () {
                   pending.litres = litres;
                   pending.quantities = const [];
@@ -4104,7 +4108,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
                   ),
                 ),
                 Text(
-                  formatLitres(entry.litres),
+                  _exactLitres(entry.litres),
                   style: TextStyle(
                     fontSize: Gold.t21,
                     fontWeight: FontWeight.w700,
@@ -4186,7 +4190,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
                       const SizedBox(height: Space.s4),
                       CountUpText(
                         value: total,
-                        format: formatLitres,
+                        format: (v) => v == total ? _exactLitres(v) : formatLitres(v),
                         style: TextStyle(
                           fontSize: 40,
                           height: 1.05,

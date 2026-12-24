@@ -87,6 +87,9 @@ void main() {
       for (final (words, does) in sentences) {
         final turn = await talk.say(words);
         expect(VoiceTalk.did(turn).join(', '), does, reason: '$name: $words');
+        if (does.endsWith(' 3.25') && does.startsWith('entry_added')) {
+          expect(find.text('3.25 L'), findsOneWidget, reason: 'shown as it was said');
+        }
         if (words != null) {
           expect(turn['owner'], words);
           expect(turn['words_ms'], isA<int>(), reason: 'how long the words took');
