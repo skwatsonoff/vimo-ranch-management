@@ -125,6 +125,22 @@ void main() {
       expect(seen.last, startsWith('hear'));
     });
 
+    testWidgets('a slow phone: the jump is cut short, not stretched', (tester) async {
+      await show(tester, VoiceState.listening);
+      await run(tester, 100);
+      events.value = VoiceEventKind.entryDrafted;
+      await tester.pump();
+      var ms = 0;
+      // A picture only every 100 ms instead of every 25: 5.2 s for them all.
+      for (; ms < 5000 && stage(tester).playing != null; ms += 20) {
+        if (ms % 100 == 0) {
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 12)));
+        }
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(ms, inInclusiveRange(1300, 1600 + 1300 + 400 + 100));
+    });
+
     testWidgets('an entry: one jump, then the mouth follows the reply', (tester) async {
       await show(tester, VoiceState.listening);
       await run(tester, 100);
@@ -135,7 +151,8 @@ void main() {
         ..prepare('மணிக்கு ஆறு லிட்டர் சேர்த்தேன்', null)
         ..start();
       await show(tester, VoiceState.speaking);
-      await run(tester, 2000);
+      // The latest start, the jump itself and the longest it may lag behind.
+      await run(tester, 1600 + 1300 + 400 + 100);
       expect(stage(tester).playing, isNull, reason: 'one jump is enough');
       expect(stage(tester).pose, CompanionPose.talk);
       final shapes = <String?>{};

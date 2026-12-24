@@ -448,6 +448,13 @@ class CompanionStageState extends State<CompanionStage>
       if (_now >= clip.until) _clip = null;
       return;
     }
+    final begun = clip.begun;
+    if (begun != null && _now > begun + clip.count * clip.step + 400) {
+      // A slow phone: pictures come late one by one. A jump that goes on and
+      // on would no longer belong to the entry it was for.
+      _endClip();
+      return;
+    }
     final ahead = clip.ahead;
     if (ahead != null) {
       clip.begun ??= _now;

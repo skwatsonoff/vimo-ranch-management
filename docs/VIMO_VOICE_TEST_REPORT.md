@@ -78,7 +78,7 @@ Flakiness: one new timing check (the endSilence clamp) was too strict on a busy 
 
 | Suite | Result |
 |---|---|
-| `flutter test` (all, with the mascot tests) | 488 passed |
+| `flutter test` (all, with the mascot tests) | 489 passed |
 | `test/voice_conversation_test.dart` (new) | whole talks on the real voice screen with a scripted microphone, each sentence with what VIMO must do |
 | `test/voice_dataset_test.dart` | 2633 entries, 3169 sales, 216 corrections, 121 removals: all read correctly |
 | `node test/js/vimo_mic_test.cjs`, `vimo_voice_test.cjs`, `capture_interop_test.cjs` | 27, 22, 10 passed |
