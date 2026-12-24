@@ -491,6 +491,46 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   /// VIMO's voice: web/vimo_voice.js in the browser, the phone's own speech
   /// plugin in the apps.
   final VoiceSpeaker _speaker = webSpeaker() ?? PluginSpeaker();
+
+  /// The clock, mouth shapes and state of the reply being spoken.
+  final VoiceOut _out = VoiceOut();
+  final _events=ValueNotifier<VoiceEventKind?>(null);
+  bool _saveFailed=false,_hearing=false;
+  bool get _living => companionFlag('vimoLivingMascot') &&
+      (kDebugMode || (canManageRanch && companionFlag('mascotLab')));
+  RenderTier get _tier => DevicePerformance.fast ? RenderTier.low :
+      MediaQuery.devicePixelRatioOf(context)>=2.5 ? RenderTier.high : RenderTier.mid;
+  void _feedback(int pattern) {
+    if (kIsWeb) {
+      webFeedback(pattern);
+    } else if (pattern==0) {
+      HapticFeedback.lightImpact();
+    } else {
+      HapticFeedback.mediumImpact();
+    }
+  }
+  void _signal(VoiceEventKind event){
+    if (!mounted) return;
+    _events.value=null;
+    _events.value=event;
+  }
+  VoiceState get _projected {
+    final controller=_capture?.controller;
+    return VoiceSession.project(
+      hidden:!_foreground,interrupted:controller?.phase==CapturePhase.interrupted,
+      quota:_captureNeed=='capture-quota',offline:_captureNeed=='capture-offline',
+      error:_micError!=null || (_captureNeed?.startsWith('capture-')??false),
+      playing: _talking,
+      connecting:controller?.phase==CapturePhase.connecting||_connectingMic,
+      needsTap:_captureNeed!=null,softIdle:_resting,
+      thinking:_geminiBusy, processing:_thinking,
+      receiving:_partial.isNotEmpty, hearing:_hearing,
+      asking:_phase==_VoicePhase.askCow || _phase==_VoicePhase.askLitres,
+      confirming:_phase==_VoicePhase.confirmAdd || _phase==_VoicePhase.confirmUndo,
+      ready:controller==null?_listeningNow:controller.phase==CapturePhase.listening,
+      running:_running,
+    ).state;
+  }
   final ScrollController _scroll = ScrollController();
   late final AnimationController _breath = AnimationController(
     vsync: this,
@@ -502,10 +542,6 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   late final AnimationController _hear = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 520),
-  );
-
-  late final _celebrate = AnimationController(
-    vsync: this, duration: const Duration(milliseconds: 940),
   );
 
   String _locale = _defaultVoiceLocale();
@@ -557,7 +593,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     if (engine is! SystemSpeechEngine || !_foreground || !_running) return;
     _recognizerWatch = Timer(const Duration(seconds: 59), () async {
       if (!mounted || !_foreground || !_running || _report || _speaking ||
-          _geminiBusy || _micError != null || engine != _engine) return;
+          _geminiBusy || _micError != null || engine != _engine) { return; }
       try {
         await engine.cancel().timeout(const Duration(seconds: 1));
       } catch (_) {}
@@ -571,14 +607,38 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   Timer? _restart;
   Timer? _sleep;
 
-  /// Ends a sentence once the words stop changing. Browsers mark nothing as
-  /// final until the microphone stops, so VIMO decides itself, as Siri does.
-  Timer? _settle;
+  // Interim captions never commit a command. Only a final reaches dialogue.
+  bool _resting=false;
+  bool get _adaptive => kIsWeb && !debugVoiceCapture;
+  bool get _soft => _adaptive && companionFlag('softIdle');
+  void _onset() {
+    if(!mounted || !_foreground || !_running)return;
+    setState(()=>_hearing=true);
+    _listenStartedAt=DateTime.now();
+    _firstWordsLogged=false;
+    if (_resting) {
+      _resting=false;
+      _wake(silent:true);
+    }
+    _voiceActivity();
+  }
+  bool _softPause(){
+    if (!_soft || _resting || _capture==null || !_running ||
+        _speaking || _thinking || _geminiBusy || !captureSoftSleep(true)) { return false; }
+    _sleep?.cancel();
+    _offTopic=0;
+    _capture!.controller.endSpeaking();
+    setState((){_resting=true;_phase=_VoicePhase.sleeping;_partial='';});
+    final minutes=toInt(settingValue(accountSetting('softIdleMinutes'),5)).clamp(1,15);
+    _sleep=Timer(Duration(minutes:minutes),(){
+      if(mounted && _resting) _pauseCapture('paused-idle');
+    });
+    return true;
+  }
   DateTime? _listenStartedAt;
   bool _engineFactsLogged = false;
   bool _firstWordsLogged = false;
   double? _lastConfidence;
-  List<String> _pendingAlternatives = const [];
 
   /// The sentence already acted on in this listening session.
   String _consumed = '';
@@ -591,7 +651,9 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   /// service has no Tamil and is blocked in the Home Screen app.
   bool get _wantCapture =>
       debugVoiceCapture ||
-      (kIsWeb && _browserRuntime.appleMobile && webCaptureBackend() != null);
+      (kIsWeb && (_browserRuntime.appleMobile ||
+        (defaultTargetPlatform==TargetPlatform.android && companionFlag('captureEverywhere') &&
+         GeminiSpeechToText().configured)) && webCaptureBackend() != null);
 
   CaptureVoiceEngine? get _capture {
     final engine = _engine;
@@ -719,7 +781,6 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _running = false;
     _restart?.cancel();
     _sleep?.cancel();
-    _settle?.cancel();
     for (final sub in _engineSubs) {
       unawaited(sub.cancel());
     }
@@ -728,7 +789,6 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     // Audio and readings of unconfirmed sentences never outlive the screen.
     GeminiSpeechToText.forgetReadings();
     if (engine != null) _quietly(engine.dispose);
-    _quietly(_speaker.stop);
     _speaker.disarm();
     _keepAwake(false);
     _speechEpoch++;
@@ -736,7 +796,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _level.dispose();
     _breath.dispose();
     _hear.dispose();
-    _celebrate.dispose();
+    _out.cancel();
+    _out.status.dispose();
+    _out.lips.dispose();
+    _events.dispose();
     _scroll.dispose();
     for (final c in _litreFields.values) {
       c.dispose();
@@ -782,9 +845,9 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       _recognizerWatch?.cancel();
       _restart?.cancel();
       _sleep?.cancel();
-      _settle?.cancel();
       _quietly(_cancelEar);
-      _quietly(_speaker.stop);
+      _out.cancel();
+      _speechEpoch++;
     }
   }
 
@@ -1044,6 +1107,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         hints: voiceHotwords(),
         log: VoiceDiagnostics.log,
         live: voiceLiveWords(),
+        onDemand:_adaptive,
         keepClip: GeminiSpeechToText.rememberClip,
       );
       final engine = CaptureVoiceEngine(controller);
@@ -1064,11 +1128,21 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
           if (phase == CapturePhase.processing) _toNewest();
         }
       }));
-      _engineSubs.add(controller.activity.listen((_) => _voiceActivity()));
-      _engineSubs.add(controller.missed.listen((_) => _onMissed()));
+      // A sentence begins: the ear wakes and the live words get ready.
+      _engineSubs.add(controller.activity.listen((_) => _onset()));
+      _engineSubs.add(controller.missed.listen((_) {
+        if (mounted) setState(() => _hearing = false);
+        _onMissed();
+      }));
       // The microphone comes back after VIMO's own voice: the bars wait.
       _engineSubs.add(controller.recoveries.listen((_) {
         if (mounted) setState(() {});
+      }));
+      _engineSubs.add(controller.backend.events.listen((e) {
+        if (mounted && e is CapturePhaseEvent && e.phase == 'speech-end' &&
+            controller.isCurrent(e.generation)) {
+          setState(() => _hearing = false);
+        }
       }));
     }
     // The Tamil speaking voice is separate: failing to find one leaves
@@ -1077,6 +1151,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     // Gemini hearing depends on this person's choice in Drive: read it first.
     if (VoiceDriveState.lastSync == null) await refreshVoiceLessons();
     if (!mounted) return;
+    unawaited(VoiceBank.warm(() => mounted && _foreground && !_report));
     final ready = await _capture!.initialize();
     if (!mounted) return;
     setState(() {
@@ -1113,9 +1188,16 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     // Both inside this tap: Safari lets VIMO speak later only if its voice
     // was unlocked here, and opens the microphone only from here.
     _speaker.unlock();
+    if (_quotaBlocked) {
+      setState(() => _captureNeed = 'capture-quota');
+      return;
+    }
+    _feedback(0);
     controller.startFromTap();
+    if (_adaptive) configureCapture(controller.live?.enabled==true);
     VoiceDiagnostics.log('capture_tap', {'need': need});
     setState(() {
+      _resting = false;
       _captureNeed = null;
       _micError = null;
     });
@@ -1128,6 +1210,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         unawaited(sub.cancel());
         if (!mounted) return;
         setState(() => _listeningNow = true);
+        UiSound.play(UiSoundKind.ready);
         // The tap is the wake word: no "Hey Vimo" needed (and no Gemini
         // calls just to listen for it).
         _wake(silent: true);
@@ -1155,9 +1238,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   void _onCaptureStopped(String need) {
     _running = false;
     _restart?.cancel();
-    _settle?.cancel();
     _sleep?.cancel();
-    _quietly(_speaker.stop);
+    _out.cancel();
     _speechEpoch++;
     _speech = Future.value();
     _geminiGeneration++;
@@ -1167,6 +1249,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     _keepAwake(false);
     if (!mounted) return;
     setState(() {
+      _resting=false;
       _captureNeed = need;
       _listeningNow = false;
       _speaking = false;
@@ -1418,12 +1501,6 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       }
       setState(() => _partial = words);
       _toNewest();
-      _pendingAlternatives = alternatives;
-      _settle?.cancel();
-      _settle = Timer(
-        const Duration(milliseconds: 1250),
-        () => _sentence(_pendingAlternatives),
-      );
       return;
     }
     _sentence(alternatives);
@@ -1484,10 +1561,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   /// One finished sentence: act on it once, then listen afresh.
   void _sentence(List<String> alternatives) {
-    _settle?.cancel();
     if (!mounted || !_foreground || !_running || _report || _speaking || alternatives.isEmpty) return;
     final words = alternatives.first.trim();
     if (words.isEmpty || words == _consumed) return;
+    _hearing=false;
     _consumed = words;
     setState(() => _partial = '');
     final now = DateTime.now();
@@ -1529,25 +1606,39 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   }
 
   /// Says [say] in the owner's language. True when it was heard.
+  ///
+  /// First the recorded Tamil voice when this phone already has that reply,
+  /// then the phone's own Tamil voice. The mouth follows what is really
+  /// heard, never a guess.
   Future<bool> _voice(_Say say) async {
     final watch = Stopwatch()..start();
     var heard = false;
-    void started() {
-      heard = true;
-      if (mounted && _speaking && !_talking) setState(() => _talking = true);
-    }
 
     Future<SpeakOutcome> attempt(
       String text,
-      String language, [
+      String language, {
       Map<String, String>? voice,
-    ]) async {
+      Uint8List? clip,
+    }) async {
       heard = false;
-      final outcome = await _speaker.speak(
+      final outcome = await _out.say(
         text,
-        language: language,
-        voice: voice,
-        onStart: started,
+        (started) => clip != null
+            ? playReply(clip, started)
+            : _speaker.speak(
+                text,
+                language: language,
+                voice: voice,
+                onStart: () => started(0),
+              ),
+        stop: clip != null
+            ? () => stopReplyClip()
+            : () => _quietly(_speaker.stop),
+        audio: clip,
+        onStart: () {
+          heard = true;
+          if (mounted && _speaking && !_talking) setState(() => _talking = true);
+        },
       );
       // The apps announce the start before the phone answers: a refusal
       // means nothing was heard after all.
@@ -1558,6 +1649,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       // How it went, never the words: tells a silent phone from a slow one.
       VoiceDiagnostics.log('voice_reply', {
         'language': language,
+        'source': clip != null ? 'recorded' : 'phone',
         'outcome': outcome.name,
         'heard': heard,
         'ms': watch.elapsedMilliseconds,
@@ -1569,16 +1661,35 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       await attempt(say.en, _locale.startsWith('hi') ? 'hi-IN' : 'en-IN');
       return heard;
     }
-    if (_tamilVoice != false) {
-      if (_tamilSpeaker == null) unawaited(_chooseSpeaker());
-      final outcome = await attempt(say.ta, 'ta-IN', _tamilSpeaker);
+    final clip = await _recordedReply(say.ta);
+    if (clip != null) {
+      final outcome = await attempt(say.ta, 'ta-IN', clip: clip);
       if (outcome != SpeakOutcome.failed) return heard;
       if (!mounted || !_running || !_foreground) return false;
     }
+    if (_tamilVoice != false) {
+      if (_tamilSpeaker == null) unawaited(_chooseSpeaker());
+      final outcome = await attempt(say.ta, 'ta-IN', voice: _tamilSpeaker);
+      if (outcome != SpeakOutcome.failed) return heard;
+      if (!mounted || !_running || !_foreground) return false;
+    }
+    if (!companionFlag('englishTanglish', true)) return false;
     // No Tamil voice on this phone: the same words, written for an Indian
     // English voice.
     await attempt(say.tanglish, 'en-IN');
     return heard;
+  }
+
+  /// The recording of this reply, if this phone has it. Not yet: it is asked
+  /// for quietly, for the next time.
+  Future<Uint8List?> _recordedReply(String line) async {
+    if (!kIsWeb || _capture == null || !VoiceBank.allowed) return null;
+    Uint8List? clip;
+    try {
+      clip = await VoiceBank.read(line).timeout(const Duration(milliseconds: 100));
+    } catch (_) {/* The phone's voice says it. */}
+    if (clip == null) unawaited(VoiceBank.fill(line));
+    return clip;
   }
 
   Future<bool> _speakNow(_Say say) async {
@@ -1595,7 +1706,6 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     final epoch = _speechEpoch;
     bool current() => mounted && _speechEpoch == epoch && _running && !_report;
     _restart?.cancel();
-    _settle?.cancel();
     setState(() {
       _speaking = true;
       _partial = '';
@@ -1667,7 +1777,11 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
         _armSleep();
         return;
       }
-      _goToSleep();
+      if (_soft && _capture!=null) {
+        if(!_softPause()) _armSleep(const Duration(seconds:2));
+      } else {
+        _goToSleep();
+      }
     });
   }
 
@@ -1721,9 +1835,10 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   void _noteOffTopic() {
     if (_capture == null || !_running) return;
+    _signal(VoiceEventKind.offTopic);
     _offTopic++;
     VoiceDiagnostics.log('off_topic', {'count': _offTopic});
-    if (_offTopic >= _offTopicLimit) _pauseCapture('paused-offtopic');
+    if (_offTopic >= _offTopicLimit && !_softPause()) _pauseCapture('paused-offtopic');
   }
 
   /// Stops the microphone so no more sentences go to Gemini; one tap on
@@ -2308,6 +2423,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
 
   /// Milk to a person is a sale: voice mode records milking only.
   void _sayNotSale() {
+    _signal(VoiceEventKind.saleRejected);
     _pending = null;
     setState(() => _phase = _VoicePhase.awake);
     _say(
@@ -2334,6 +2450,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       _phase = _VoicePhase.awake;
     });
     unawaited(_storeVoiceDraft(_entries));
+    _signal(VoiceEventKind.entryCorrected);
     VoiceDiagnostics.log('entry_corrected', {
       'cow': target.cow,
       'liters': litres,
@@ -2527,6 +2644,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       milkSessionForTime(DateTime.now()),
       todayDate(),
     );
+    if (already>0 || recorded>0) _signal(VoiceEventKind.duplicateWarned);
     if (already > 0) {
       final m = _litreWord(already);
       _say(
@@ -2598,9 +2716,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       ).catchError((Object _) {}));
     }
     HapticFeedback.lightImpact();
-    if (!(MediaQuery.maybeDisableAnimationsOf(context) ?? false)) {
-      _celebrate.forward(from: 0);
-    }
+    _signal(VoiceEventKind.entryDrafted);
+    if (kIsWeb) _feedback(0);
     UiSound.play(DevicePerformance.fast ? UiSoundKind.success : UiSoundKind.calfBell);
     _line(_LineKind.entry, '', entryId: entry.id);
     VoiceDiagnostics.log('entry_added', {
@@ -2647,6 +2764,9 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   void _undo() {
     if (_entries.isEmpty) return;
     final removed = _entries.removeLast();
+    _signal(VoiceEventKind.entryUndone);
+    UiSound.play(UiSoundKind.undo);
+    _feedback(0);
     VoiceDiagnostics.log('entry_removed', {
       'cow': removed.cow,
       'liters': removed.litres,
@@ -2689,6 +2809,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
   void _onMissed() {
     if (!mounted || !_running || _report) return;
     VoiceDiagnostics.log('asr_missed_reply', const {});
+    _signal(VoiceEventKind.offTopic);
     _say(
       const _Say(
         'சரியா கேட்கல. இன்னொரு தடவை சொல்லுங்க.',
@@ -2904,8 +3025,12 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       }
       return;
     }
+    if (_resting) {
+      captureSoftSleep(false);_resting=false;_wake(silent:true);return;
+    }
     if (_speaking) {
-      _quietly(_speaker.stop);
+      // The rest of this reply is skipped; VIMO listens at once.
+      _out.cancel();
       return;
     }
     if (_phase == _VoicePhase.sleeping) {
@@ -3030,7 +3155,7 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       );
       return;
     }
-    setState(() => _saving = true);
+    setState(() { _saving=true;_saveFailed=false; });
     try {
       final missing = _entries
           .where(
@@ -3056,6 +3181,13 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       // Only after the existing milk write succeeded: learn from it.
       _learnFromSaved(saved);
       if (!mounted) return;
+      // Optional feedback must never turn a successful write into a retry.
+      try {
+        if (count > 0) _feedback(1);
+        if (count > 0) _SavedHug.show(context);
+      } catch (_) {
+        VoiceDiagnostics.log('feedback_unavailable');
+      }
       final messenger = ScaffoldMessenger.maybeOf(context);
       Navigator.of(context).pop();
       if (messenger != null) {
@@ -3071,7 +3203,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
       }
     } catch (_) {
       if (mounted) {
-        setState(() => _saving = false);
+        setState(() { _saving=false; _saveFailed=true; });
+        _feedback(2);
         snack(
           context,
           bi(
@@ -3275,17 +3408,27 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
               : Expanded(flex: (382 * t).ceil(), child: child!),
           child: const SizedBox.shrink(),
         ),
-        _VoiceOrb(
+        if (_living)
+          LivingRigRenderer(
+            state: _projected,
+            tier: _tier,
+            events: _events,
+            meter: _level,
+            lips: _out.lips,
+            onTap: _tapOrb,
+            height: MediaQuery.sizeOf(context).height < 720 ? 132 : 184,
+          )
+        else _VoiceOrb(
           animation: _breath,
-          celebration: _celebrate,
+          state: _projected,
+          events: _events,
+          lips: _out.lips,
           replay: need != null && !_running,
           thinking: _thinking || _geminiBusy || _connecting,
-          hearing: _hear,
           phase: _phase,
           speaking: _talking,
           listening: _listeningNow && !deaf,
           error: _micError != null,
-          level: _level,
           onTap: _tapOrb,
         ),
         Semantics(
@@ -3672,6 +3815,8 @@ class _VoiceMilkScreenState extends State<VoiceMilkScreen>
     return Column(
       key: const ValueKey('report'),
       children: [
+        if (_living) LivingRigRenderer(height:96,tier:_tier,state:_saveFailed
+          ?VoiceState.saveFailed:_saving?VoiceState.saving:VoiceState.report),
         Expanded(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(
@@ -4176,20 +4321,85 @@ class _MyWords extends StatelessWidget {
         ),
         child: text.isEmpty
             ? _WordsComing(clock: clock)
-            : Text(
-                text,
-                // Tamil vowel signs and the pulli reach above and below the
-                // line: 1.5 keeps every stroke clear of the next line.
-                strutStyle: const StrutStyle(fontSize: 16, height: 1.5),
-                style: TextStyle(
-                  fontSize: 16,
-                  height: 1.5,
-                  // The app tightens Latin letters; Tamil letters would touch.
-                  letterSpacing: 0,
-                  color: Colors.white.withValues(alpha: live ? .86 : 1),
-                  fontWeight: FontWeight.w500,
-                ),
+            : live && !Motion.reduced(context)
+            ? _FlowingWords(text)
+            : Text(text, strutStyle: _strut, style: _style(live ? .86 : 1)),
+      ),
+    );
+  }
+
+  // Tamil vowel signs and the pulli reach above and below the line: 1.5
+  // keeps every stroke clear of the next line.
+  static const _strut = StrutStyle(fontSize: 16, height: 1.5);
+  static TextStyle _style(double alpha) => TextStyle(
+    fontSize: 16,
+    height: 1.5,
+    // The app tightens Latin letters; Tamil letters would touch.
+    letterSpacing: 0,
+    color: Colors.white.withValues(alpha: alpha),
+    fontWeight: FontWeight.w500,
+  );
+}
+
+/// Words while they are spoken. A new word is there at once and grows clear;
+/// the words before it stand still, also when the last one is corrected.
+class _FlowingWords extends StatefulWidget {
+  final String text;
+  const _FlowingWords(this.text);
+
+  @override
+  State<_FlowingWords> createState() => _FlowingWordsState();
+}
+
+class _FlowingWordsState extends State<_FlowingWords>
+    with SingleTickerProviderStateMixin {
+  late final _grow = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 160),
+  )..forward();
+  int _known = 0;
+
+  @override
+  void didUpdateWidget(_FlowingWords old) {
+    super.didUpdateWidget(old);
+    if (old.text == widget.text) return;
+    final before = old.text.split(' ').length;
+    if (widget.text.split(' ').length > before) {
+      _known = before;
+      _grow.forward(from: 0);
+    } else {
+      _known = math.min(_known, before);
+    }
+  }
+
+  @override
+  void dispose() {
+    _grow.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final words = widget.text.split(' ');
+    final known = _known.clamp(0, words.length);
+    final standing = words.take(known).join(' ');
+    final arriving = words.skip(known).join(' ');
+    return AnimatedBuilder(
+      animation: _grow,
+      builder: (_, _) => Text.rich(
+        TextSpan(
+          children: [
+            if (standing.isNotEmpty)
+              TextSpan(text: arriving.isEmpty ? standing : '$standing '),
+            if (arriving.isNotEmpty)
+              TextSpan(
+                text: arriving,
+                style: _MyWords._style(.40 + .46 * _grow.value),
               ),
+          ],
+        ),
+        strutStyle: _MyWords._strut,
+        style: _MyWords._style(.86),
       ),
     );
   }
@@ -4268,23 +4478,25 @@ class _WordsComing extends StatelessWidget {
 /// Standing full-body performance. Listening and reply loops are separate
 /// from the dance, so the voice recognizer never waits for a visual cue.
 class _VoiceOrb extends StatefulWidget {
-  final Animation<double> animation, hearing, celebration;
+  final Animation<double> animation;
+  final VoiceState state;
+  final ValueListenable<VoiceEventKind?> events;
+  final LipSync lips;
   final _VoicePhase phase;
   final bool speaking, listening, thinking, error, replay;
-  final ValueListenable<double> level;
   final VoidCallback onTap;
 
   const _VoiceOrb({
     required this.animation,
-    required this.hearing,
-    required this.celebration,
+    required this.state,
+    required this.events,
+    required this.lips,
     required this.phase,
     required this.speaking,
     required this.listening,
     required this.thinking,
     required this.error,
     required this.replay,
-    required this.level,
     required this.onTap,
   });
 
@@ -4295,7 +4507,10 @@ class _VoiceOrb extends StatefulWidget {
 class _VoiceOrbState extends State<_VoiceOrb> with WidgetsBindingObserver {
   Timer? _end;
   AudioPlayer? _player;
-  bool _dancing = true;
+
+  /// The whole dance belongs to its own button and to nothing else. By
+  /// itself VIMO makes only the one move that fits what is going on.
+  bool _dancing = false;
   bool _visible = true;
   int _generation = 0;
   bool get _canPlay => widget.replay && !widget.listening &&
@@ -4305,15 +4520,6 @@ class _VoiceOrbState extends State<_VoiceOrb> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _arm();
-    widget.celebration.addStatusListener(_reward);
-  }
-
-  void _arm() {
-    _end?.cancel();
-    _end = Timer(const Duration(milliseconds: 9600), () {
-      if (mounted) setState(_stop);
-    });
   }
 
   void _stop() {
@@ -4326,21 +4532,16 @@ class _VoiceOrbState extends State<_VoiceOrb> with WidgetsBindingObserver {
     }
   }
 
-  void _reward(AnimationStatus status) {
-    if (status == AnimationStatus.forward && mounted && _visible &&
-        !(MediaQuery.maybeDisableAnimationsOf(context) ?? false)) {
-      _play(false);
-    }
-  }
-
-  void _play(bool music) {
+  void _dance() {
     _stop();
     setState(() {
       _generation++;
       _dancing = true;
     });
-    _arm();
-    if (music && _canPlay && UiSound.enabled && UiSound._holds.isEmpty) {
+    _end = Timer(const Duration(milliseconds: 9600), () {
+      if (mounted) setState(_stop);
+    });
+    if (_canPlay && UiSound.enabled && UiSound._holds.isEmpty) {
       HapticFeedback.selectionClick();
       final player = _player = AudioPlayer();
       unawaited(player.play(AssetSource('sounds/vimo_dance.mp3'),
@@ -4351,15 +4552,7 @@ class _VoiceOrbState extends State<_VoiceOrb> with WidgetsBindingObserver {
   @override
   void didUpdateWidget(_VoiceOrb oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.celebration != widget.celebration) {
-      oldWidget.celebration.removeStatusListener(_reward);
-      widget.celebration.addStatusListener(_reward);
-    }
-    if ((_player != null && !_canPlay) || widget.error ||
-        (widget.speaking && !oldWidget.speaking) ||
-        (widget.listening && !oldWidget.listening && !widget.celebration.isAnimating)) {
-      _stop();
-    }
+    if (_dancing && !_canPlay) _stop();
   }
 
   @override
@@ -4374,7 +4567,6 @@ class _VoiceOrbState extends State<_VoiceOrb> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    widget.celebration.removeStatusListener(_reward);
     _stop();
     super.dispose();
   }
@@ -4384,9 +4576,9 @@ class _VoiceOrbState extends State<_VoiceOrb> with WidgetsBindingObserver {
     final awake = widget.phase != _VoicePhase.sleeping;
     final size = widget.error ? 98.0 :
         MediaQuery.sizeOf(context).height < 720 ? 132.0 : 184.0;
-    final compact = DevicePerformance.fast;
-    final reduced = (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ||
-        !_visible || !TickerMode.of(context);
+    final light = DevicePerformance.fast;
+    final reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final live = _visible && TickerMode.of(context) && !UiSound._testing;
     final active = awake && widget.listening && !widget.thinking &&
         !widget.speaking && !widget.error;
     final tone = widget.error ? Ink.red : widget.speaking ? const Color(0xff507354)
@@ -4394,17 +4586,9 @@ class _VoiceOrbState extends State<_VoiceOrb> with WidgetsBindingObserver {
     final icon = widget.error ? CupertinoIcons.mic_slash_fill
         : widget.speaking ? CupertinoIcons.waveform
         : widget.thinking ? CupertinoIcons.ellipsis : CupertinoIcons.mic_fill;
-    final motion = !reduced && !widget.error && !UiSound._testing;
-    // After the dance, keep the standing nuzzle while waiting for a tap.
-    // Let replies take priority over a previous celebration.
-    final play = motion && _dancing && !widget.speaking;
-    final still = Image.asset('assets/images/vimo_stand.webp',
+    final calm = Image.asset('assets/mascot/moves/calm.webp',
         fit: BoxFit.contain, excludeFromSemantics: true,
         errorBuilder: (_, _, _) => Icon(icon, color: tone, size: 54));
-    Widget clip(String name) => Image.asset('assets/images/vimo_$name.webp',
-        key: ValueKey('$name-$_generation'), fit: BoxFit.contain,
-        excludeFromSemantics: true, filterQuality: FilterQuality.low,
-        errorBuilder: (_, _, _) => still);
     final width = size / .90;
     return SizedBox(
       width: width + 16,
@@ -4424,16 +4608,27 @@ class _VoiceOrbState extends State<_VoiceOrb> with WidgetsBindingObserver {
                 child: SizedBox(
                   width: width, height: size,
                   child: IgnorePointer(child: Stack(fit: StackFit.expand, children: [
-                    still,
-                    if (play)
-                      if (compact) clip('lite')
-                      else VimoDance(key: ValueKey(_generation), fallback: clip('lite'))
-                    else if (motion && !compact && (active || widget.speaking || widget.thinking))
-                      clip(widget.speaking ? 'talk' : 'listen'),
-                    if (motion && !compact)
-                      CustomPaint(painter: _VoiceSignals(widget.animation,
-                          widget.hearing, widget.celebration, widget.level,
-                          widget.thinking, active)),
+                    if (_dancing && live && !reduced)
+                      VimoDance(
+                        key: ValueKey(_generation),
+                        fallback: Image.asset('assets/images/vimo_lite.webp',
+                            fit: BoxFit.contain, excludeFromSemantics: true,
+                            errorBuilder: (_, _, _) => calm),
+                      )
+                    else
+                      CompanionStage(
+                        state: widget.state,
+                        events: widget.events,
+                        lips: widget.lips,
+                        first: CompanionPlay.wave,
+                        live: live,
+                        reduced: reduced,
+                        light: light,
+                        fallback: calm,
+                      ),
+                    if (live && !reduced &&
+                        companionPose(widget.state) == CompanionPose.think)
+                      CustomPaint(painter: _ThinkingDots(widget.animation)),
                   ])),
                 ),
               ),
@@ -4456,7 +4651,7 @@ class _VoiceOrbState extends State<_VoiceOrb> with WidgetsBindingObserver {
             ),
           ),
         ),
-        if (motion && _canPlay)
+        if (live && !reduced && _canPlay)
           Positioned(
             left: 0, bottom: 0,
             child: IconButton.filled(
@@ -4464,7 +4659,7 @@ class _VoiceOrbState extends State<_VoiceOrb> with WidgetsBindingObserver {
               icon: const Icon(Icons.music_note_rounded, size: 20),
               color: Ink.deepPurple,
               style: IconButton.styleFrom(backgroundColor: Ink.surface),
-              onPressed: () => _play(true),
+              onPressed: _dance,
             ),
           ),
       ]),
@@ -4472,55 +4667,123 @@ class _VoiceOrbState extends State<_VoiceOrb> with WidgetsBindingObserver {
   }
 }
 
-/// The input pulse and celebration use the display clock, independent of
-/// the decoder and the milk-entry UI.
-class _VoiceSignals extends CustomPainter {
-  final Animation<double> clock, hearing, celebration;
-  final ValueListenable<double> level;
-  final bool thinking, active;
-  _VoiceSignals(this.clock, this.hearing, this.celebration,
-      this.level, this.thinking, this.active)
-      : super(repaint: Listenable.merge([clock, hearing, celebration, level]));
+/// Three dots beside her head while a sentence is being understood.
+class _ThinkingDots extends CustomPainter {
+  final Animation<double> clock;
+  _ThinkingDots(this.clock) : super(repaint: clock);
 
   @override
   void paint(Canvas canvas, Size size) {
-    final p = Paint()..color = const Color(0xff9757cd);
+    final p = Paint();
     final t = clock.value * math.pi * 2;
-    if (thinking) {
-      for (int i = 0; i < 3; i++) {
-        canvas.drawCircle(Offset(size.width * .70 + 9 * i,
-            size.height * .24 + 2 * math.sin(t * 3 - i)), 2.7, p);
-      }
-    } else if (active) {
-      final a = math.max(math.sin(math.pi * hearing.value),
-          (level.value / 9).clamp(0.0, 1.0));
-      p
-        ..strokeWidth = 1.6
-        ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.round;
-      for (var i = 0; i < 2; i++) {
-        canvas.drawArc(Rect.fromCircle(center: Offset(
-            size.width * .73, size.height * .43),
-            radius: 10 + i * 4 + 4 * a), -2.25, 1.18, false, p);
-      }
-    }
-    final u = celebration.value;
-    if (u <= 0 || u >= 1) return;
-    p.style = PaintingStyle.fill;
-    for (int i = 0; i < 14; i++) {
-      final theta = math.pi * i / 7;
-      final o = Offset(size.width * .5, size.height * .53)
-          + Offset.fromDirection(theta, size.height * (.17 + .34 * Motion.settle.transform(u)));
-      p.color = [const Color(0xffec558a), const Color(0xffffb626),
-          const Color(0xff9862ed)][i % 3];
-      canvas.drawCircle(o, 2.9 * math.sin(math.pi * u), p);
+    for (var i = 0; i < 3; i++) {
+      final lift = .5 + .5 * math.sin(t * 2 - i * .9);
+      p.color = const Color(0xff7341b3).withValues(alpha: .38 + .62 * lift);
+      canvas.drawCircle(
+        Offset(size.width * .52 + 10 * i, size.height * .20 - 3 * lift),
+        2.6 + .8 * lift,
+        p,
+      );
     }
   }
 
   @override
-  bool shouldRepaint(_VoiceSignals old) =>
-      old.thinking != thinking || old.active != active || old.clock != clock ||
-      old.level != level || old.hearing != hearing || old.celebration != celebration;
+  bool shouldRepaint(_ThinkingDots old) => old.clock != clock;
+}
+
+/// The entries are saved: VIMO hugs her calf for a moment, over whatever
+/// comes next, and is gone.
+class _SavedHug extends StatefulWidget {
+  final VoidCallback onDone;
+  const _SavedHug({required this.onDone});
+
+  static void show(BuildContext context) {
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlay == null || UiSound._testing) return;
+    late final OverlayEntry entry;
+    entry = OverlayEntry(
+      builder: (_) => _SavedHug(onDone: () {
+        if (entry.mounted) entry.remove();
+        entry.dispose();
+      }),
+    );
+    overlay.insert(entry);
+  }
+
+  @override
+  State<_SavedHug> createState() => _SavedHugState();
+}
+
+class _SavedHugState extends State<_SavedHug> with SingleTickerProviderStateMixin {
+  late final _time = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 2100),
+  )
+    ..addStatusListener((status) {
+      if (status == AnimationStatus.completed) widget.onDone();
+    })
+    ..forward();
+  late final _seen = TweenSequence<double>([
+    TweenSequenceItem(tween: Tween(begin: 0.0, end: 1.0).chain(CurveTween(curve: Motion.settle)), weight: 14),
+    TweenSequenceItem(tween: ConstantTween(1), weight: 72),
+    TweenSequenceItem(tween: Tween(begin: 1.0, end: 0.0).chain(CurveTween(curve: Curves.easeIn)), weight: 14),
+  ]).animate(_time);
+
+  @override
+  void dispose() {
+    _time.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    const height = 184.0;
+    return IgnorePointer(
+      child: ExcludeSemantics(
+        // The golden section of the free height.
+        child: Align(
+          alignment: const Alignment(0, -.236),
+          child: AnimatedBuilder(
+            animation: _seen,
+            builder: (_, child) => Opacity(
+              opacity: _seen.value,
+              child: Transform.scale(
+                scale: reduced ? 1 : .92 + .08 * _seen.value,
+                child: child,
+              ),
+            ),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(height * .19),
+                boxShadow: [
+                  BoxShadow(
+                    color: Ink.navy.withValues(alpha: .18),
+                    blurRadius: 34,
+                    offset: const Offset(0, 13),
+                  ),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(height * .19),
+                child: SizedBox(
+                  width: height / .90,
+                  height: height,
+                  child: CompanionStage(
+                    state: VoiceState.saved,
+                    first: CompanionPlay.hug,
+                    reduced: reduced,
+                    light: DevicePerformance.fast,
+                    fallback: Image.asset('assets/mascot/moves/hug.webp', fit: BoxFit.contain),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Five bars under the orb that dance while VIMO hears or speaks, and rest
@@ -4856,7 +5119,7 @@ class _CaptureCard extends StatelessWidget {
     ),
     'capture-quota' => (
       bi('Voice limit reached for today', 'இன்றைய குரல் வரம்பு முடிந்தது'),
-      bi('The free voice service is used up for now. Please use Manual Entry.', 'இலவசக் குரல் சேவை இப்போதைக்கு முடிந்தது. கையால் பதிவு செய்யுங்கள்.'),
+      bi('The free voice service is used up for now. Please use Manual Entry.', 'இன்றைய இலவச AI அளவு முடிந்தது. கையால பதிவு பண்ணலாம்.'),
       null,
       CupertinoIcons.hourglass,
     ),

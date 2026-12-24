@@ -62,6 +62,8 @@ class VoiceDriveState {
 
   /// The bridge allows live words while speaking (GEMINI_LIVE_ENABLED).
   static bool liveSwitch = false;
+  static bool ttsSwitch = false;
+  static String ttsVoice = '';
   static int aliasVersion = 0;
   static int examplesSent = 0;
   static int samplesSent = 0;
@@ -81,6 +83,8 @@ class VoiceDriveState {
   static Set<String> conflicts = const {};
 
   static void reset() {
+    ttsSwitch = false;
+    ttsVoice = '';
     connected = textConsent = voiceConsent = geminiOptIn = geminiVoiceOptIn = geminiSwitch = liveSwitch = false;
     aliasVersion = examplesSent = examplesSkipped = samplesSent = 0;
     learnedExamples = learnedSamples = 0;
@@ -114,6 +118,8 @@ class _VoiceBridge {
     Map<String, Object?> fields = const {},
     Duration timeout = const Duration(seconds: 18),
   ]) async {
+    final limit = VoiceQuota.of(op);
+    if (limit != null && VoiceQuota.blocked(limit)) throw StateError('quota');
     final ranch = ranchId();
     final uid = signedInUid;
     final token = await _firebaseIdToken();
@@ -136,6 +142,13 @@ class _VoiceBridge {
     final payload = asMap(jsonDecode(utf8.decode(result.bodyBytes)));
     // A different person or ranch since the call started: drop the answer.
     if (signedInUid != uid || ranchId() != ranch) throw StateError('session');
+    if (limit != null) {
+      if (payload['error'] == 'quota') {
+        await VoiceQuota.reached(limit);
+      } else if (payload['error'] == null) {
+        await VoiceQuota.fine(limit);
+      }
+    }
     if (payload['error'] != null) throw StateError(txt(payload, 'error', 'error'));
     return payload;
   }
@@ -150,6 +163,8 @@ class _VoiceBridge {
     VoiceDriveState.geminiOptIn = consent['gemini'] == true;
     VoiceDriveState.geminiVoiceOptIn = consent['geminiVoice'] == true;
     VoiceDriveState.geminiSwitch = status['geminiSwitch'] == true;
+    VoiceDriveState.ttsSwitch = status['ttsSwitch'] == true;
+    VoiceDriveState.ttsVoice = txt(status,'ttsVoice');
     VoiceDriveState.liveSwitch = status['liveSwitch'] == true;
     final learned = asMap(status['learned']);
     VoiceDriveState.learnedExamples = toInt(learned['examples']);
@@ -348,10 +363,12 @@ class GeminiSpeechToText implements SpeechToTextService {
 }
 
 /// This phone's choice: show live words while speaking (VIMO Voice 2.0).
-/// Off by default; turning it off is the immediate rollback.
+/// Explicit device choices win over the consent-dependent default.
 const voiceLiveWordsSetting = 'voiceLiveWords';
 
-bool voiceLiveWordsChosen() => settingValue(voiceLiveWordsSetting, false) == true;
+bool voiceLiveWordsChosen() => settingValue(voiceLiveWordsSetting,
+    companionFlag('liveDefaultOn',true) && VoiceDriveState.liveSwitch &&
+    VoiceDriveState.geminiVoiceOptIn && VoiceDriveState.geminiSwitch) == true;
 
 /// Live words through the owner's bridge: a one-use, short-lived token for
 /// Google's streaming speech-to-text (Free Tier). Used only when this phone
@@ -376,6 +393,7 @@ class BridgeLiveWords implements LiveWords {
       _ready?.call() ??
       (voiceLiveWordsChosen() &&
           VoiceDriveState.liveSwitch &&
+          !VoiceQuota.blocked(AiLimit.live) &&
           GeminiSpeechToText().configured);
 
   @override
@@ -387,6 +405,15 @@ class BridgeLiveWords implements LiveWords {
             : (String op, Map<String, Object?> fields) =>
                 bridge.call(op, fields, const Duration(seconds: 10)));
     if (call == null) throw const LiveUnavailable('setup');
+    if (_call==null && Hive.isBoxOpen('settings')) {
+      final box=Hive.box('settings');
+      const key='vimoLiveTicketBudget';
+      final row=box.get(key);
+      final used=row is Map && row['day']==_voiceDay ? toInt(row['used']) : 0;
+      // This phone's own daily share: later sentences are written down whole.
+      if (used >= 80) throw const LiveUnavailable('quota');
+      await box.put(key,{'day':_voiceDay,'used':used+1});
+    }
     final names = [
       for (final h in hints.take(40))
         if (h.trim().isNotEmpty && h.trim().length <= 40) h.trim(),

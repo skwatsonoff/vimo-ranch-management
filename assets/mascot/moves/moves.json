@@ -1,0 +1,54 @@
+{
+ "width": 520,
+ "height": 468,
+ "fps": 40,
+ "poses": [
+  "ask",
+  "ask_near",
+  "calm",
+  "calm_smile",
+  "hear",
+  "hear_hoof",
+  "hear_smile",
+  "hug",
+  "joy",
+  "wave"
+ ],
+ "faces": {
+  "round": [
+   180,
+   163,
+   53,
+   39
+  ],
+  "open": [
+   180,
+   163,
+   53,
+   39
+  ],
+  "wide": [
+   180,
+   163,
+   53,
+   39
+  ],
+  "half": [
+   161,
+   131,
+   65,
+   44
+  ],
+  "shut": [
+   154,
+   117,
+   73,
+   57
+  ]
+ },
+ "plays": {
+  "wave": 43,
+  "joy": 52,
+  "hug": 60
+ }
+}

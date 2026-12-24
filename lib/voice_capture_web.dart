@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:js_interop';
+import 'dart:typed_data';
 
 import 'voice_capture.dart';
 
@@ -80,6 +81,8 @@ class WebCaptureBackend implements CaptureBackend {
         case 'speech':
           if (m['on'] == true) {
             _events.add(CapturePhaseEvent(gen, 'speech-start'));
+          } else {
+            _events.add(CapturePhaseEvent(gen,'speech-end'));
           }
         case 'level':
           _events.add(CaptureLevelEvent(gen, (m['level'] as num).toDouble()));
@@ -229,3 +232,41 @@ Future<int> removeLegacyEarCaches() async {
     return 0;
   }
 }
+
+/// Inside the tap that plays a voice sample in Settings.
+@JS('vimoMic.openPreview')
+external void openPreview();
+@JS('vimoMic.stopClip')
+external void stopReplyClip();
+@JS('vimoMic.closePreview')
+external void closePreview();
+@JS('vimoMic.playClip')
+external JSPromise<JSString> _playClip(
+    JSUint8Array bytes, JSFunction started, bool preview);
+
+/// Plays a recorded reply. 'ended' only when it was really heard to the end;
+/// [started] gives its length when the sound begins.
+Future<String> playReplyClip(Uint8List wav, void Function(int ms) started,
+    {bool preview = false}) async {
+  final result = await _playClip(wav.toJS,
+      ((JSNumber ms) => started(ms.toDartInt)).toJS, preview).toDart;
+  return result.toDart;
+}
+
+@JS('vimoMic.configureCapture')
+external void configureCapture(bool live);
+@JS('vimoMic.softSleep')
+external bool captureSoftSleep(bool enable);
+
+@JS('vimoMic.ownsAudio')
+external bool micOwnsAudio();
+@JS('vimoMic.feedback')
+external void webFeedback(int pattern);
+@JS('vimoMic.cue')
+external void _cue(JSUint8Array data,double volume);
+void playCaptureCue(Uint8List bytes,double volume)=>_cue(bytes.toJS,volume);
+
+@JS('vimoMic.frameProbe')
+external void frameProbe(String state, bool reset);
+@JS('vimoMic.finishFrameProbe')
+external String finishFrameProbe();

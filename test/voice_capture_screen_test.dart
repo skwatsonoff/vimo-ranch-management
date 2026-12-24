@@ -10,6 +10,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:ranch_management/main.dart';
 import 'package:ranch_management/voice_capture.dart';
+import 'package:ranch_management/mascot/living_rig_renderer.dart';
+import 'package:ranch_management/voice_session.dart';
 
 class ScriptedAsr implements SpeechToTextService {
   bool ready = true;
@@ -529,6 +531,32 @@ void main() {
     expect(preferredTamilVoice(voices, '')?['name'], 'B');
     expect(preferredTamilVoice(voices, 'C')?['name'], 'C');
     expect(preferredTamilVoice([voices.first], ''), isNull);
+  });
+
+  testWidgets('enabled living screen stays interactive without loading the dance', (tester) async {
+    await tester.runAsync(() => Hive.box('settings').putAll({
+      accountSetting('mascotLab'): true,
+      accountSetting('vimoLivingMascot'): true,
+    }));
+    await open(tester);
+    final stage = find.byType(LivingRigRenderer);
+    expect(stage, findsOneWidget);
+    expect(tester.widget<LivingRigRenderer>(stage).state, isNot(VoiceState.listening));
+    expect(find.byType(HtmlElementView), findsNothing);
+    expect(find.byWidgetPredicate((w) => w.runtimeType.toString() == '_VoiceOrb'), findsNothing);
+    expect(find.text('கையால் பதிவு'), findsOneWidget);
+    expect(mic.calls, isEmpty);
+    await tester.ensureVisible(stage);
+    await tester.pump();
+    await tester.tap(stage);
+    await tester.pump();
+    expect(mic.calls, ['start:1']);
+    expect(tester.widget<LivingRigRenderer>(stage).state, isNot(VoiceState.listening));
+    mic.ready();
+    await settle(tester);
+    expect(find.byType(HtmlElementView), findsNothing);
+    expect(tester.widget<LivingRigRenderer>(stage).lips!.playing,isFalse);
+    await close(tester);
   });
 
   testWidgets('capture path on the real voice screen', (tester) async {

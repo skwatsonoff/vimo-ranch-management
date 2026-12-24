@@ -127,5 +127,5 @@ class Motion {
   /// True when the person asked for less motion (system Reduce Motion, or
   /// the browser's prefers-reduced-motion).
   static bool reduced(BuildContext context) =>
-      DevicePerformance.fast || (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
+      MediaQuery.maybeDisableAnimationsOf(context) ?? false;
 }

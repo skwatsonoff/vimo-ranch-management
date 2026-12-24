@@ -340,7 +340,7 @@ async function check(name, fn) {
   const SETUP = JSON.stringify({ model: 'models/gemini-transcribe-live-1', generationConfig: { responseModalities: ['TEXT'] }, inputAudioTranscription: { languageCodes: [] } });
   const liveEvents = (p) => p.evaluate(() => log.filter((e) => e.type === 'live').map((e) => e.kind + (e.state ? ':' + e.state : '') + (e.text ? ':' + e.text : '')));
 
-  await check('live words: setup first, 100 ms PCM chunks only after setupComplete, partials, then final words', async () => {
+  await check('live words: setup first, 40 ms PCM chunks only after setupComplete, partials, then final words', async () => {
     const p = await fresh(fakeLive('normal'));
     await p.evaluate((a) => { window.goLive = () => { const r = go(1); vimoMic.expectLive(1); return r; }; }, null);
     assert.equal(await p.evaluate(() => goLive()), 'ready');
@@ -354,7 +354,7 @@ async function check(name, fn) {
     assert.equal(ws.sent[0], 'setup');
     assert.ok(ws.sent.includes('audio') && ws.sent.includes('audioStreamEnd'));
     assert.equal(ws.chunk.mimeType, 'audio/pcm;rate=16000');
-    assert.equal(atob(ws.chunk.data).length, 3200, '100 ms of 16-bit 16 kHz');
+    assert.equal(atob(ws.chunk.data).length, 1280, '40 ms of 16-bit 16 kHz');
     const events = await liveEvents(p);
     assert.deepEqual(events.slice(0, 3), ['state:pending', 'state:connecting', 'state:open']);
     assert.ok(events.some((e) => e.startsWith('partial:கண்மணி')), events.join(','));
@@ -450,6 +450,47 @@ async function check(name, fn) {
     assert.ok(normal - quick > 350 && normal - quick < 800, `normal ${normal} ms, quick ${quick} ms`);
   });
 
+  await check('real Web Audio start, cancel and silence rejection on the original mic graph',async()=>{
+    const p=await fresh();
+    assert.equal(await p.evaluate(()=>go(1)),'ready');
+    const stats=await p.evaluate(async base64=>{
+      vimoMic.configureCapture(false);
+      const wav=Uint8Array.from(atob(base64),s=>s.charCodeAt(0));
+      const silent=wav.slice();silent.fill(0,44);
+      const events=[];
+      const first=await vimoMic.playClip(silent,()=>events.push('bad'),false);
+      const second=await vimoMic.playClip(wav,ms=>{
+        events.push(ms);
+        vimoMic.stopClip();
+      },false);
+      navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
+      const phase=vimoMic.phase();
+      vimoMic.stop(1,'end');
+      return [first,second,events,phase];
+    },syntheticWav().toString('base64'));
+    assert.deepEqual(stats,['failed','cancelled',[3000],'ready']);
+    await p.close();
+  });
+  await check('a recorded reply without sound, or stopped before it began, never counts as spoken',async()=>{
+    const p=await fresh();
+    assert.equal(await p.evaluate(()=>go(1)),'ready');
+    const result=await p.evaluate(async base64=>{
+      const heard=[];
+      const wav=Uint8Array.from(atob(base64),s=>s.charCodeAt(0));
+      const empty=await vimoMic.playClip(new Uint8Array(),()=>heard.push('empty'),false);
+      const broken=await vimoMic.playClip(new Uint8Array([1,2,3]),()=>heard.push('broken'),false);
+      const late=vimoMic.playClip(wav,()=>heard.push('late'),false);
+      vimoMic.stopClip();
+      const stopped=await late;
+      await new Promise(r=>setTimeout(r,200));
+      const phase=vimoMic.phase();
+      vimoMic.stop(1,'end');
+      const closed=await vimoMic.playClip(wav,()=>heard.push('closed'),false);
+      return [empty,broken,stopped,closed,phase,heard];
+    },syntheticWav().toString('base64'));
+    assert.deepEqual(result,['failed','failed','cancelled','failed','ready',[]]);
+    await p.close();
+  });
   await browser.close();
   server.close();
   for (const r of results) console.log(r.join(' | '));

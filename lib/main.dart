@@ -58,6 +58,12 @@ import 'mic_permission.dart';
 import 'voice_diagnostics.dart';
 import 'voice_understanding.dart';
 import 'voice_engine.dart';
+import 'mascot/companion_moves.dart';
+import 'mascot/companion_stage.dart';
+import 'mascot/living_rig_renderer.dart';
+import 'mascot/rig_model.dart';
+import 'mascot/lip_sync.dart';
+import 'voice_session.dart';
 import 'voice_capture.dart';
 import 'voice_capture_platform.dart';
 import 'voice_capture_engine.dart';
@@ -106,6 +112,8 @@ part 'shop_reviews.dart';
 part 'shop_social.dart';
 part 'vendor_walkin_fridge.dart';
 part 'voice_milk.dart';
+part 'voice_out.dart';
+part 'mascot/lab.dart';
 part 'milk_entry.dart';
 part 'voice_learning.dart';
 part 'voice_bridge.dart';
@@ -5251,6 +5259,7 @@ class CloudSyncService {
     'appearance',
     'performanceMode',
     'lowEndDevice',
+    'vimoLiveTicketBudget',
     'ranchId',
     'pendingRanchId',
     'firebaseUid',
@@ -7567,6 +7576,7 @@ ThemeData appleTheme() {
     fontWeight: weight,
     letterSpacing: apple ? null : tracking,
     fontFamily: family,
+    fontFamilyFallback: const ['NotoSansTamil'],
   );
   final text = (dark ? typography.white : typography.black)
       .merge(
@@ -7636,6 +7646,7 @@ ThemeData appleTheme() {
     platform: TargetPlatform.iOS,
     brightness: dark ? Brightness.dark : Brightness.light,
     fontFamily: family,
+    fontFamilyFallback: const ['NotoSansTamil'],
     colorScheme: scheme,
     scaffoldBackgroundColor: Ink.canvasTop,
     canvasColor: Ink.canvasTop,
@@ -20108,6 +20119,10 @@ class AppSettingsScreen extends StatelessWidget {
                   label: 'Preferences',
                   onTap: () => push(context, const PreferencesScreen()),
                 ),
+                if (workspaceEnabled('Ranch') && canManageRanch)
+                  _ActionRow(icon: Icons.auto_awesome,
+                    label: 'VIMO • சோதனை',
+                    onTap: () => push(context, const CompanionSettings())),
                 // Every family member who records milk turns VIMO AI on for
                 // their own voice here.
                 if (workspaceEnabled('Ranch') && canRecordEntries)
